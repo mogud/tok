@@ -31,7 +31,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 tok-nats.workspace = true
-tok-infra.workspace = true
+tok-infra = { workspace = true, features = ["ownership"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

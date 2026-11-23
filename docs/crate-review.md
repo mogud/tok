@@ -18,6 +18,7 @@
 | [tok-nats](../crates/tok-nats/src/lib.rs) | 2026-11-23 | 已确认 Core NATS 与 JetStream 适配的职责、连接与订阅、信封、投递和确认语义；使用者认可坏信封使消费者失败退出的处理及可配置消息大小。该确认不代表已完成所有并发、断网和故障场景的漏洞审计；动态 durable 生命周期等仍属后续范围。 |
 | [tok-message](../crates/tok-message/src/lib.rs) | 2026-11-23 | 已确认消息模型、本地注册与分发、可替换正文编解码、Tower 处理链和普通业务 gRPC 适配的设计；当前无需仅为其他潜在传输协议拆分 crate。本次为静态审查，未重新运行测试；同步编解码不能被执行超时抢占，分发入口就绪不代表目标处理器已就绪。该确认不包含独立 tok-protobuf 的整体审查。 |
 | [tok-protobuf](../crates/tok-protobuf/src/lib.rs) | 2026-11-23 | 已确认 prost 正文 codec、可选依赖及 `events`、`message`、`nats`、`session` 便捷适配的设计。`0d32691` 修正通用事件错误表述；基础 codec 和各 feature 独立构建、全 feature 测试及真实 JetStream 持久发布组合测试通过，不代表覆盖所有故障场景。 |
+| [tok-infra](../crates/tok-infra/src/lib.rs) | 2026-11-23 | 已确认服务发现、路由、请求锁和 session 所有权实现的职责、模块与可选依赖；已修复发现记录及所有权租期边界。各 feature 独立检查、内存及真实 Redis 专项、门面与网关测试通过；不代表已覆盖所有并发、后端故障和 Redis 故障切换场景。 |
 
 ## 已审查或讨论，待最终确认
 
@@ -32,7 +33,6 @@
 | Crate | 当前职责与审查关注点 |
 | --- | --- |
 | [tok-gateway](../crates/tok-gateway/src/lib.rs) | 通用服务运行时中的接入扩展，管理连接和 logic session，并支持事件处理扩展；重构后的整体边界尚未独立确认。 |
-| [tok-infra](../crates/tok-infra/src/lib.rs) | 发现、锁、所有权等基础设施实现；相关能力曾讨论和测试，但没有该 crate 整体审查确认记录。 |
 | [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。

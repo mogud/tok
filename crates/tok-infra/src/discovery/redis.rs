@@ -45,7 +45,7 @@ pub struct RedisDiscoveryConfig {
     pub refresh_interval_ms: u64,
     /// 每次完整 Redis 操作的总期限，包含连接建立。
     pub operation_timeout_ms: u64,
-    /// 单个 namespace 能容纳的最大节点数。
+    /// 单次快照允许读取的最大节点数；超限时刷新失败，不限制其他实例注册。
     pub max_nodes: usize,
 }
 
@@ -270,20 +270,22 @@ impl RedisDirectory {
                     .query_async(connection)
                     .await
                     .map_err(|_| Error::Unavailable)?;
-                let Some(data) = data.filter(|data| data.len() <= 65_536 && ttl > 0) else {
+                if ttl == -2 || ttl == 0 {
                     continue;
-                };
+                }
+                if ttl < 0 {
+                    return Err(Error::Unavailable);
+                }
+                let data = data
+                    .filter(|data| data.len() <= 65_536)
+                    .ok_or(Error::Unavailable)?;
                 let entries: Vec<ServiceDescriptor> =
                     serde_json::from_str(&data).map_err(|_| Error::Unavailable)?;
                 if entries.len() > 64 {
                     return Err(Error::Unavailable);
                 }
                 for service in entries {
-                    if service.node_id.is_empty()
-                        || service.service_name.is_empty()
-                        || service.protocol.is_empty()
-                        || service.address.port() == 0
-                        || service.address.ip().is_unspecified()
+                    if super::validate_service(&service).is_err()
                         || services
                             .insert(
                                 (service.node_id.clone(), service.service_name.clone()),
@@ -367,12 +369,8 @@ impl ServiceRegistry for RedisDirectory {
         service: ServiceDescriptor,
     ) -> BoxFuture<'_, tok_core::discovery::Result<()>> {
         Box::pin(async move {
-            if service.node_id != self.node_id
-                || service.address.ip().is_unspecified()
-                || service.address.port() == 0
-                || service.service_name.trim().is_empty()
-                || service.protocol.trim().is_empty()
-            {
+            super::validate_service(&service)?;
+            if service.node_id != self.node_id {
                 return Err(Error::InvalidInput("注册身份或发布地址无效".into()));
             }
             let mut owned = self.owned.lock().await;

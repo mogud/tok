@@ -1,4 +1,5 @@
 //! 真实 Redis 请求锁：独立客户端及跨进程竞争、过期、条件释放与失败。
+#![cfg(feature = "redis")]
 use std::{sync::Arc, time::Duration};
 use tok_core::lock::Error;
 use tok_core::lock::{Backend as LockBackend, Key as LockKey};

@@ -1,4 +1,5 @@
 //! 使用独立 namespace 的真实 Redis 租约与缓存集成测试，显式运行 ignored 测试。
+#![cfg(feature = "redis")]
 
 use std::{sync::Arc, time::Duration};
 use tok_core::{ServiceDescriptor, ServiceDirectory, ServiceRegistry};
@@ -48,6 +49,49 @@ fn run(
     let directory = Arc::clone(directory);
     let stop = stop.child_token();
     tasks.spawn(async move { directory.run(stop).await })
+}
+
+#[tokio::test]
+#[ignore = "需要真实 Redis；通过 just redis-test 显式运行"]
+async fn malformed_live_node_record_fails_closed_instead_of_hiding_a_node() {
+    let config = config();
+    let key = format!("tok:discovery:{{{}}}:node:626164", config.namespace);
+    let mut connection = redis::Client::open(config.url.as_str())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let reader = RedisDirectory::new(config.clone(), "reader").unwrap();
+    for (field, value, expires) in [
+        ("data", "x".repeat(65_537), true),
+        ("owner", "token".to_owned(), true),
+        ("data", "[]".to_owned(), false),
+    ] {
+        let _: () = redis::cmd("HSET")
+            .arg(&key)
+            .arg(field)
+            .arg(value)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        if expires {
+            let _: bool = redis::cmd("PEXPIRE")
+                .arg(&key)
+                .arg(10_000)
+                .query_async(&mut connection)
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            reader.initialize().await,
+            Err(tok_core::discovery::Error::Unavailable)
+        ));
+        let _: () = redis::cmd("DEL")
+            .arg(&key)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

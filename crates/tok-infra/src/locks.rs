@@ -1,10 +1,14 @@
 //! 有限租期的请求级锁；取消后依靠 TTL 兜底，不保证异常路径绝对互斥。
 
 use tok_core::lock::{Error, Result};
-mod memory;
-mod redis;
+/// 单进程有界内存请求锁。
+pub mod memory;
+#[cfg(feature = "redis")]
+/// Redis 有限租期请求锁。
+pub mod redis;
 
 pub use memory::Memory;
+#[cfg(feature = "redis")]
 pub use redis::{Redis, RedisConfig};
 
 use std::time::Duration;

@@ -1,14 +1,20 @@
 //! bid 路由和内存所有权竞争、接管与过期的集成测试。
 
+#[cfg(feature = "ownership")]
 use std::time::Duration;
+#[cfg(feature = "ownership")]
 use tok_core::Identity as SessionOwner;
 use tok_core::{ServiceDescriptor, ServiceDirectory};
-use tok_infra::{ownership::MemoryOwnership, routing::route};
+#[cfg(feature = "ownership")]
+use tok_infra::ownership::MemoryOwnership;
+use tok_infra::routing::route;
+#[cfg(feature = "ownership")]
 use tok_session::ownership::Store as OwnershipStore;
 
 struct Directory(Vec<ServiceDescriptor>);
 
 #[tokio::test]
+#[cfg(feature = "ownership")]
 async fn latest_login_blocks_old_credentials_after_release_but_survives_transfer() {
     use tok_session::credentials::ResumeClaims;
     let store = MemoryOwnership::new(2).unwrap();
@@ -42,6 +48,7 @@ async fn latest_login_blocks_old_credentials_after_release_but_survives_transfer
 }
 
 #[tokio::test]
+#[cfg(feature = "ownership")]
 async fn memory_transfer_compares_full_identity_and_old_cleanup_preserves_target() {
     let store = MemoryOwnership::new(8).unwrap();
     let owner = |node: &str| SessionOwner {
@@ -121,6 +128,7 @@ fn routing_ignores_snapshot_order_and_only_moves_removed_targets() {
     ));
 }
 
+#[cfg(feature = "ownership")]
 fn owner(node_id: &str) -> SessionOwner {
     SessionOwner {
         node_id: node_id.into(),
@@ -129,6 +137,7 @@ fn owner(node_id: &str) -> SessionOwner {
 }
 
 #[tokio::test]
+#[cfg(feature = "ownership")]
 async fn ownership_competition_takeover_and_release_are_conditional() {
     let store = MemoryOwnership::new(1).unwrap();
     let ttl = Duration::from_secs(10);
@@ -172,6 +181,7 @@ async fn ownership_competition_takeover_and_release_are_conditional() {
 }
 
 #[tokio::test]
+#[cfg(feature = "ownership")]
 async fn expired_ownership_cannot_be_renewed_and_capacity_is_reclaimed() {
     let store = MemoryOwnership::new(1).unwrap();
     let lease = store
@@ -209,6 +219,25 @@ async fn expired_ownership_cannot_be_renewed_and_capacity_is_reclaimed() {
     ));
 }
 
+#[tokio::test]
+#[cfg(feature = "ownership")]
+async fn releasing_expired_memory_ownership_reports_no_active_lease() {
+    let store = MemoryOwnership::new(1).unwrap();
+    let lease = store
+        .acquire(
+            "expired".into(),
+            "session".into(),
+            owner("node"),
+            None,
+            Duration::from_millis(5),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!store.release(lease).await.unwrap());
+    assert!(store.lookup("expired").await.unwrap().is_none());
+}
+
 #[test]
 fn routing_preserves_discovery_failure_and_default_subscription_uses_its_domain_error() {
     struct Unavailable;
@@ -234,6 +263,7 @@ fn routing_preserves_discovery_failure_and_default_subscription_uses_its_domain_
 }
 
 #[test]
+#[cfg(all(feature = "redis", feature = "ownership"))]
 fn ownership_constructor_errors_are_configuration_failures() {
     use tok_infra::ownership::redis::RedisOwnershipConfig;
     use tok_session::ownership::Error;
@@ -252,6 +282,7 @@ fn ownership_constructor_errors_are_configuration_failures() {
 }
 
 #[tokio::test]
+#[cfg(feature = "ownership")]
 async fn evicted_latest_login_marker_requires_normal_authentication() {
     use tok_session::{credentials::ResumeClaims, ownership::Error};
     let store = MemoryOwnership::new(1).unwrap();

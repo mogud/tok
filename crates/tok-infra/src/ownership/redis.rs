@@ -211,6 +211,17 @@ impl RedisOwnership {
         }
         Ok(result)
     }
+
+    // 转移写入与迟到检查必须使用同一个 Redis 毫秒租期。
+    async fn transfer_timely<T, F: Future<Output = Result<T>>>(
+        &self,
+        ttl: Duration,
+        operation: impl FnOnce(u64) -> F,
+    ) -> Result<T> {
+        let milliseconds = ttl_millis(ttl)?;
+        self.timely(Duration::from_millis(milliseconds), operation(milliseconds))
+            .await
+    }
 }
 fn unavailable() -> Error {
     Error::Unavailable("Redis 所有权操作失败或超时".into())
@@ -249,11 +260,9 @@ impl OwnershipStore for RedisOwnership {
             validate(&expected)?;
             identity(&target.node_id, 256)?;
             identity(&target.service_name, 256)?;
-            let milliseconds = ttl_millis(ttl)?;
             let (lease, epoch_key, _) = self.keys(&expected.identity.subject_id)?;
-            self.timely(
-                ttl,
-                self.operation(|mut connection| async move {
+            self.transfer_timely(ttl, |milliseconds| {
+                self.operation(move |mut connection| async move {
                     let (success, epoch): (i32, String) = Script::new(TRANSFER)
                         .key(lease)
                         .key(epoch_key)
@@ -277,8 +286,8 @@ impl OwnershipStore for RedisOwnership {
                         },
                         owner: target,
                     })
-                }),
-            )
+                })
+            })
             .await
         })
     }
@@ -409,5 +418,32 @@ impl OwnershipStore for RedisOwnership {
             })
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn fractional_ttl_uses_redis_millisecond_duration_for_late_results() {
+        let backend = RedisOwnership::new(RedisOwnershipConfig::default()).unwrap();
+        let requested = Duration::from_micros(1_900);
+        let accepted = backend
+            .transfer_timely(requested, |milliseconds| async move {
+                assert_eq!(milliseconds, 1);
+                tokio::time::advance(Duration::from_micros(500)).await;
+                Ok(())
+            })
+            .await;
+        assert!(accepted.is_ok());
+        let result = backend
+            .transfer_timely(requested, |milliseconds| async move {
+                assert_eq!(milliseconds, 1);
+                tokio::time::advance(Duration::from_micros(1_500)).await;
+                Ok(())
+            })
+            .await;
+        assert!(matches!(result, Err(Error::Conflict)));
     }
 }

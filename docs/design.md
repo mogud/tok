@@ -227,6 +227,8 @@ tok-session 的会话、逻辑消息和计时类型继续根导出；ownership �
 
 tok-core::lock 定义后端与租约契约，tok-infra::locks 提供 Memory / Redis 实现，tok-execution::lock 提供与业务输入、回应和传输无关的 Tower Layer。取键函数接收 Request 的借用，返回完整 Key 或原始业务错误；结果判断函数说明 Ok 回应是否表示业务成功。业务结果与错误保持原类型，释放失败只覆盖业务成功。
 
+tok-infra 聚合基础设施实现，默认只启用内存发现、内存锁和路由；`redis` feature 启用 Redis 发现与锁，`ownership` feature 启用基于 tok-session 契约的内存所有权，同时启用两者才提供 Redis 所有权。tok 门面显式启用两者以保留完整装配能力。各能力按 discovery、routing、locks、ownership 组织；未实现的 Kubernetes 发现不作为公开模块。
+
 tok-message::rpc::lock 是薄协议适配，校验固定逻辑服务与 CallContext.bid，提供回应判定并将通用错误映射为 Status；不再实现获取、持锁、超时和释放循环。通用 Config 不含 RPC 命名空间，只提供时间预算。当前适配要求自有 Send + static 输入、回应和业务错误，不创建后台任务；现有借用执行能力不受影响。不新增 tok-middleware 或 tok-common。
 
 ## 框架处理链的 Context 契约（2026-10-21）
