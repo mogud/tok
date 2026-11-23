@@ -8,7 +8,6 @@ use std::{
     task::{Context as TaskContext, Poll},
 };
 use tok_execution::{Request, Response, StopReason};
-use tower::{Layer as _, ServiceExt};
 
 /// 当前处理阶段的结果；转发完成不代表后续 session 业务已完成。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,11 +122,12 @@ where
                 .ok_or(DispatchError::Invalid(Error::InvalidInput(
                     "事件 Rust 类型与注册不匹配",
                 )))?;
-            tok_execution::Layer
-                .layer(self.service.clone())
-                .oneshot(request.map(|()| Input { state, event }))
-                .await
-                .map_err(Into::into)
+            tok_execution::Call::new(
+                self.service.clone(),
+                request.map(|()| Input { state, event }),
+            )
+            .await
+            .map_err(Into::into)
         })
     }
 }

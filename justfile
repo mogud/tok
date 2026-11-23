@@ -13,6 +13,10 @@ check:
 execution-smoke:
     cargo run -p demo-game --example execution --locked
 
+# 开发构建下观察共同执行保护层数的相对开销，不启用 release
+execution-layer-bench:
+    cargo run -p tok-execution --example layer_cost --locked
+
 # 验证普通服务与 TCP 网关共用的构建、任务监督和生命周期
 lifecycle-smoke:
     cargo run -p demo-game --example lifecycle --locked

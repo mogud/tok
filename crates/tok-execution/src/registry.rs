@@ -4,7 +4,7 @@
 use crate::{Request, Response};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 use tok_core::BoxFuture;
-use tower::{Layer as _, Service as TowerService, ServiceExt};
+use tower::Service as TowerService;
 
 /// 注册配置错误；键的有效性规则由调用方或协议边界规定。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -289,15 +289,16 @@ where
         let registry = Arc::clone(&self.registry);
         let key = Arc::clone(&self.key);
         Box::pin(async move {
-            crate::Layer
-                .layer(tower::service_fn(move |request: Request<G::Input>| {
+            crate::Call::new(
+                tower::service_fn(move |request: Request<G::Input>| {
                     let registry = Arc::clone(&registry);
                     let key = key(&request);
                     async move { registry.dispatch(&key, request).await }
-                }))
-                .oneshot(request)
-                .await
-                .map_err(crate::Error::flatten)
+                }),
+                request,
+            )
+            .await
+            .map_err(crate::Error::flatten)
         })
     }
 }

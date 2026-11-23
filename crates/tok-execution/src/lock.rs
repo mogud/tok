@@ -15,7 +15,6 @@ use tok_core::{
     lock::{Backend, Key},
 };
 use tokio::time::{Instant, timeout};
-use tower::{Layer as _, ServiceExt};
 
 /// 请求锁处理失败；业务错误与取键错误保留原类型。
 #[derive(Debug, thiserror::Error)]
@@ -180,12 +179,10 @@ where
         let inner = self.inner.clone();
         let layer = self.layer.clone();
         // 复用共同执行层，使取键、获取与释放也遵守原取消、期限和追踪范围。
-        let execution = crate::Layer.layer(tower::service_fn(move |request| {
-            run(inner.clone(), layer.clone(), request)
-        }));
+        let execution =
+            tower::service_fn(move |request| run(inner.clone(), layer.clone(), request));
         Box::pin(async move {
-            execution
-                .oneshot(request)
+            crate::Call::new(execution, request)
                 .await
                 .map_err(crate::Error::flatten)
         })

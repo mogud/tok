@@ -71,10 +71,18 @@ where
 }
 
 /// 服务端边界的执行 Future，保留内层真实生命周期，不创建后台任务或重试。
+/// 调用 Future 创建后若被丢弃，指标记为 dropped，不表示远端已取消。
 pub struct ResponseFuture<F> {
     work: Option<Pin<Box<F>>>,
     error: Option<Status>,
     metrics: Option<Metrics>,
+}
+impl<F> Drop for ResponseFuture<F> {
+    fn drop(&mut self) {
+        if let Some(metrics) = self.metrics.take() {
+            metrics.record_dropped();
+        }
+    }
 }
 impl<F, T> Future for ResponseFuture<F>
 where
@@ -113,8 +121,14 @@ struct Metrics {
     started: std::time::Instant,
 }
 impl Metrics {
+    fn record_dropped(&self) {
+        self.record_result("dropped");
+    }
     fn record<T>(&self, result: &Result<T, Status>) {
+        self.record_result(if result.is_ok() { "ok" } else { "error" });
+    }
+    fn record_result(&self, result: &'static str) {
         metrics::histogram!("tok_grpc_server_duration_seconds", "service_name" => self.identity.service_name.clone()).record(self.started.elapsed().as_secs_f64());
-        metrics::counter!("tok_grpc_server_calls_total", "service_name" => self.identity.service_name.clone(), "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
+        metrics::counter!("tok_grpc_server_calls_total", "service_name" => self.identity.service_name.clone(), "result" => result).increment(1);
     }
 }
