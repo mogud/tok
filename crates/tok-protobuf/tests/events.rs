@@ -29,7 +29,7 @@ impl Event for Large {
 }
 
 #[test]
-fn protobuf_rejects_oversized_body_before_encoding() {
+fn protobuf_body_encoding_has_no_transport_limit() {
     let event = Envelope::new(
         EventId::generate(),
         Large {
@@ -37,10 +37,7 @@ fn protobuf_rejects_oversized_body_before_encoding() {
         },
     )
     .unwrap();
-    assert!(matches!(
-        tok_protobuf::events::encode(&event),
-        Err(tok_events::Error::InvalidInput(_))
-    ));
+    assert!(tok_protobuf::events::encode(&event).unwrap().body.len() > 1_048_576);
 }
 
 #[tokio::test]

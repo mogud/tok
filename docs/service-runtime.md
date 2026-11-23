@@ -203,7 +203,7 @@ P5 已为 Envelope / Message / EventEnvelope 及内部 EventRequest 增加一致
 
 Event::topic(&self) 默认返回 Topic::default，普通全局事件只需声明事件名。事件可覆盖为固定主题，或通过正文的频道/区服字段确定主题；必须是无 I/O、无副作用的确定性计算。Envelope::new 自动取得主题，不提供发布时任意覆盖接口，构造/编码及 Registry 解码均核对事件路由契约。自定义原始 Handler 绕过 Registry 时自行校验正文。
 
-Topic::default 表示当前 namespace 内的默认作用域，Topic::named 创建最多 256 个 UTF-8 字节的具名主题，不作大小写或 Unicode 归一化，拒绝空名、空白、控制字符和通配符。Subscriber 显式接收 TopicFilter::Exact(topic) 或 All；All 包含默认和具名主题，不能用于发布。不提供部分主题通配表达式。
+Topic::default 表示当前 namespace 内的默认作用域，Topic::named 创建最多 256 个 UTF-8 字节的具名主题，不作大小写或 Unicode 归一化，拒绝空名、空白和控制字符；`*`、`>` 按普通名称处理。Subscriber 显式接收 TopicFilter::Exact(topic) 或 All；All 包含默认和具名主题，不能用于发布。不提供部分主题通配表达式。
 
 适配器生成 tok.events.<namespace>.<topic-token>.<event_type>：默认 token 为 d，具名 token 为 n 加 UTF-8 小写十六进制，无碰撞且只有一个 token；All 在该位置使用 *。接收时从正文恢复 Topic，并核对兴趣、类型及完整规范 subject。每个兴趣/事件类型占用一个 SDK 订阅与对应缓冲预算，All 不按实际主题数量展开。发布仍只确认客户端接受，订阅就绪仍使用原有有界回环。
 

@@ -72,7 +72,7 @@ impl Event for Large {
     const NAME: &'static str = "test.large.v1";
 }
 #[test]
-fn typed_constructor_rejects_oversized_payloads() {
+fn transport_rejects_oversized_payloads() {
     let envelope = Envelope::<Large>::new(
         EventId::generate(),
         Large {
@@ -80,11 +80,10 @@ fn typed_constructor_rejects_oversized_payloads() {
         },
     )
     .unwrap();
+    let message = codec_support::message(&envelope).unwrap();
     assert!(matches!(
-        codec_support::message(&envelope),
-        Err(tok_events::EncodeError::Event(
-            tok_events::Error::InvalidInput(_)
-        ))
+        tok_nats::wire::encode(&message, 1_048_576),
+        Err(tok_events::Error::InvalidInput(_))
     ));
 }
 
@@ -106,13 +105,13 @@ fn topic_round_trip_distinguishes_default_from_named_and_rejects_bad_wire_names(
     };
     let named = routed("default");
     assert_ne!(default.topic, named.topic);
-    for original in [default, named, routed("聊天/区服:42.a")] {
+    for original in [default, named, routed("聊天/区服:42.a"), routed("room.*.>")] {
         let bytes = tok_nats::wire::encode(&original, 4096).unwrap();
         assert_eq!(
             tok_nats::wire::decode(&bytes, 4096).unwrap().topic,
             original.topic
         );
-        for bad in ["", "room.*", "room.>", "a b", "a\n", "\0", &"a".repeat(257)] {
+        for bad in ["", "a b", "a\n", "\0", &"a".repeat(257)] {
             let mut wire =
                 tok_proto::internal::v1::EventEnvelope::decode(bytes.as_slice()).unwrap();
             wire.topic = Some(bad.to_owned());
@@ -163,6 +162,6 @@ fn typed_events_reject_routes_that_disagree_with_the_event_contract() {
                 route: Some("*".into())
             }
         )
-        .is_err()
+        .is_ok()
     );
 }

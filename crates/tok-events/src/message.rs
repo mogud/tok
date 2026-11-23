@@ -22,7 +22,7 @@ pub enum EncodeError<E> {
     Event(#[from] Error),
     /// 正文编码失败。
     #[error("事件正文编码失败：{0}")]
-    Body(E),
+    Body(#[source] E),
 }
 impl Message {
     /// 校验事件名称、正文上限和追踪载体。
@@ -34,25 +34,21 @@ impl Message {
         self.trace_context.validate()
     }
 
-    /// 使用指定编码器构造消息；保留具体编码错误，不选择投递后端。
+    /// 使用指定编码器构造消息；保留具体编码错误和显式追踪载体，不选择投递后端。
+    /// 不施加传输大小上限，编码期间的资源开销由调用者和编码器负责。
     pub fn from_codec<E: Event, C: tok_core::codec::Encode<E>>(
         envelope: &Envelope<E>,
         codec: &C,
     ) -> Result<Self, EncodeError<C::Error>> {
         envelope.validate()?;
-        let trace_context = if envelope.trace_context == TraceContext::default() {
-            TraceContext::capture()
-        } else {
-            envelope.trace_context.clone()
-        };
         let result = Self {
             topic: envelope.topic.clone(),
             event_id: envelope.event_id.clone(),
             event_type: E::NAME.into(),
             body: codec.encode(&envelope.payload).map_err(EncodeError::Body)?,
-            trace_context,
+            trace_context: envelope.trace_context.clone(),
         };
-        result.validate(1_048_576)?;
+        result.validate(usize::MAX)?;
         Ok(result)
     }
 }

@@ -57,7 +57,7 @@ impl std::fmt::Display for EventId {
 
 /// 有界追踪头载体；capture / extract 使用当前配置的标准 OpenTelemetry 传播器。
 ///
-/// Envelope 本身不采集 span；Message 编码强类型事件时默认采集，NATS 使用标准 headers。
+/// Envelope 与 Message 不自动采集 span；NATS 使用标准 headers。
 /// 本地分发直接沿用当前调用栈。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TraceContext {
@@ -148,7 +148,7 @@ impl opentelemetry::propagation::Injector for TraceContext {
     fn set(&mut self, key: &str, value: String) {
         match key {
             "traceparent" => self.traceparent = Some(value),
-            "tracestate" => self.tracestate = Some(value),
+            "tracestate" => self.tracestate = (!value.is_empty()).then_some(value),
             _ => {}
         }
     }

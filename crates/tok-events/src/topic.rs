@@ -6,14 +6,12 @@ use crate::Error;
 pub struct Topic(Option<String>);
 impl Topic {
     /// 创建具名主题，允许点、冒号、斜线及 Unicode，最多 256 个 UTF-8 字节。
-    /// 空名、空白、控制字符及 NATS 通配符 * / > 均拒绝；不作大小写或 Unicode 归一化。
+    /// 空名、空白及控制字符均拒绝；不作大小写或 Unicode 归一化。
     pub fn named(name: impl Into<String>) -> Result<Self, Error> {
         let name = name.into();
         if name.is_empty()
             || name.len() > 256
-            || name
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '*' | '>'))
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return Err(Error::InvalidInput("事件 topic 无效"));
         }

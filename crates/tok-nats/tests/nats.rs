@@ -1209,7 +1209,7 @@ async fn topic_routes_isolate_default_named_namespaces_and_groups_and_reject_for
     .await
     .unwrap();
     let a = Topic::named("chat:7.区服").unwrap();
-    let b = Topic::named("chat/7").unwrap();
+    let b = Topic::named("chat/*/>").unwrap();
     let named_default = Topic::named("default").unwrap();
     let captures: Vec<_> = (0..8).map(|_| Arc::new(Capture::default())).collect();
     let interests = [

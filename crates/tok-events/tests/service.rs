@@ -143,6 +143,13 @@ fn chain() -> impl tower::Service<
 
 #[derive(Clone, PartialEq)]
 struct Registered {}
+struct RegisteredDecoder;
+impl tok_core::codec::Decode<Registered> for RegisteredDecoder {
+    type Error = std::convert::Infallible;
+    fn decode(&self, _: &[u8]) -> Result<Registered, Self::Error> {
+        Ok(Registered {})
+    }
+}
 impl tok_events::Event for Registered {
     const NAME: &'static str = "config.registered";
 }
@@ -166,7 +173,7 @@ async fn registry_install_rejects_mismatched_types_before_subscribing() {
         .register::<Registered, _>(|_| Box::pin(async { Ok(Response::new(Outcome::Handled)) }))
         .unwrap();
     registry
-        .enable_decoder::<Registered>(|_| Ok(Registered {}))
+        .enable_codec::<Registered, _>(RegisteredDecoder)
         .unwrap();
     let registry = service::RegistryService::new(Arc::new(registry));
     let result =

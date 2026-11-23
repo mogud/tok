@@ -49,6 +49,8 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 
 `tok-events` 不依赖 NATS 或 protobuf 正文适配；通用 `Publisher` 接收带投递策略的 `Publication`，`tok-nats::Bus` 实现发布接口并通过订阅传输契约接入相同处理链。
 
+事件通用层不强制正文大小上限，NATS 按配置验证信封与追踪头总大小；编码前无法通用地预知内存开销。topic 的 `*` 与 `>` 是普通名称字符，由 NATS 十六进制映射隔离通配符。事件解码统一通过 codec；追踪载体显式优先，否则请求式发布从 Context span 注入，不隐式使用任务 span。类型化事件采用声明的投递策略，直接构造 Publication 由调用方负责选择。
+
 正文 Protobuf 便捷入口集中在 `tok-protobuf`：`events`、`message`、`nats` 和 `session` feature 分别提供事件、消息、NATS 发布与逻辑会话扩展；基础 `Codec` 不依赖这些扩展。`tok-message`、`tok-events`、`tok-nats`、`tok-session` 和 `tok-gateway` 不反向依赖正文适配。gateway 的事件转发与通知使用调用方提供的 codec；逻辑会话 timer 参数也使用通用解码器。框架协议和 NATS 事件信封仍使用各自的 Protobuf 线格式。
 
 测试依赖按验证范围收紧：通用 crate 使用测试 codec 验证其协议和处理链；Protobuf 适配专项测试位于 `tok-protobuf`。NATS、session 和 gateway 的部分真实协议组合测试使用测试用 prost codec，不反向依赖 `tok-protobuf`。

@@ -1434,7 +1434,7 @@ assert_eq!(value, 3);
 业务侧使用强类型 `Envelope<E>`，运行时使用正文已编码的 `Message`，网络协议使用 `tok_proto::internal::v1::EventEnvelope`；追踪信息通过 NATS headers 传输。
 新事件用 `EventId::generate()` 生成 UUID v4；同一次事件重复发布保持原 ID，框架不自动去重。
 ID 限制为 1 到 128 个可打印 ASCII 非空白字节，追踪头每字段最多 512 字节。
-标准 OpenTelemetry 传播器负责注入提取，未指定追踪头时 Message 构造默认采集当前 span。
+标准 OpenTelemetry 传播器负责注入提取。编码保留显式载体，不隐式采集当前任务 span；请求式 NATS 发布优先使用显式载体，否则从 Request.context 的 span 注入。独立发布可显式使用 TraceContext::capture。
 
 ## Core NATS 即时事件
 
@@ -1477,7 +1477,7 @@ fn factory(bus: Arc<tok::nats::Bus>) -> impl Fn(Init) -> InitFuture + Send + Syn
 
 使用 [`events::Publisher`] 可以对传输编程：[`events::Publication`] 携带编码消息和即时或持久投递要求，NATS Bus 实现该接口；不支持的后端必须拒绝持久投递。`tok::protobuf::events::publication` 在调用前编码，编码所占资源由调用方约束；导入 `tok::protobuf::nats::PublisherExt` 后，`publish_request` 在 NATS 发布容量保护内编码。使用其他编码时可调用 `Bus::publish_request_with`。
 
-[`events::PublisherService`] 将发布器接入 Tower 并保护原执行预算；[`events::Registry::enable_decoder`] 允许注册自定义正文解码器。当前 `tok-nats` 的事件信封仍采用框架的 protobuf 线格式；正文可以由业务选择编码方式，不暗示所有后端都使用此线格式。
+[`events::PublisherService`] 将发布器接入 Tower 并保护原执行预算；[`events::Registry::enable_codec`] 允许注册自定义正文解码器。当前 `tok-nats` 的事件信封采用 protobuf 线格式；正文可以由业务选择编码方式，不暗示所有后端都使用此线格式。
 目标由业务正文表达，订阅者自行解释；总线不要求 player、session 或 RPC。
 每个 Registry 可对一种类型有序注册多个处理函数；多个服务可以分别订阅同一种事件。
 处理函数可捕获状态与发布连接，也可以实现 [`events::Handler`] 自定义分发。
@@ -1527,7 +1527,7 @@ subscription.run(stop).await?;
 
 `Subscriber::new(identity, handler, TopicFilter::Exact(topic), None)` 只订阅该 topic 与 Handler::event_types 声明的类型；`Some("mail.reward")` 让同名 group 的匹配实例分担事件。`TopicFilter::All` 是显式的所有 topic 兴趣，仍只接收声明的事件类型及当前 namespace。默认兴趣与 All 不同，具名 `"default"` 也与默认作用域不同；通配兴趣不能作为发布主题。
 
-Topic::named 接受最多 256 个 UTF-8 字节，允许点、冒号、斜线及 Unicode，拒绝空名、空白、控制字符和 `*` / `>`。名称不作大小写或 Unicode 归一化。NATS 适配器集中生成 `tok.events.<namespace>.<topic-token>.<event_type>`：默认 token 为 d，具名 token 为 n 加原始 UTF-8 的小写十六进制；All 在该位置使用单 token 通配符。业务不拼接 subject，接收时核对正文 topic、事件类型与规范 subject，拒绝伪造或非规范编码。
+Topic::named 接受最多 256 个 UTF-8 字节，允许点、冒号、斜线、`*`、`>` 及 Unicode，拒绝空名、空白和控制字符。名称不作大小写或 Unicode 归一化。NATS 适配器集中生成 `tok.events.<namespace>.<topic-token>.<event_type>`：默认 token 为 d，具名 token 为 n 加原始 UTF-8 的小写十六进制；All 在该位置使用单 token 通配符，名称中的通配符字符不具有通配含义。业务不拼接 subject，接收时核对正文 topic、事件类型与规范 subject，拒绝伪造或非规范编码。
 不同 group 分别得到一份。group 属于订阅配置，不属于 Event，不从服务名推导；全局路由也不意味着每个实例都要执行业务。消费组不提供 bid 归属路由、持久化或去重。
 按 bid 持有状态的服务仍需自行路由到对应实例。group 属于每个订阅组件的组装选择，网关不固定消费策略。仅查询本地会话的组件在多网关部署中需要各节点独立接收；若采用同组消费，组件必须保证事件能够路由到目标会话所在节点。
 
