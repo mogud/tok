@@ -52,6 +52,8 @@ impl<E> Error<Error<E>> {
 ///
 /// 每次调用克隆内层 Service；需要跨克隆共享的并发限额由内层 Layer 自行共享。
 /// 内层就绪等待放在调用 future 内，计入上下文期限；外层始终就绪不代表内层就绪。
+/// LoadShed 若需基于并发容量拒绝请求，容量限制须位于本层外侧、LoadShed 内侧；
+/// 内层限流只能约束实际执行，不能限制等待该限流的调用数量。
 /// 本 Layer 适配原始 Service 错误；已返回 `Error<E>` 的链再次加保护时，
 /// 使用 ServiceExt::map_err(Error::flatten) 保持统一错误结构。
 #[derive(Debug, Clone, Copy, Default)]

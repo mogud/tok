@@ -55,6 +55,10 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 
 Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。
 
+Tower 执行适配在 `call` 中等待内层就绪，以便使用请求的期限和取消；适配器外侧的 `LoadShed` 不能直接观察内层容量。需要入口过载拒绝时，按 `LoadShed → 共享并发限制 → 执行适配 → 处理链` 组装；内层并发限制不能限制等待中的调用数量。gRPC 客户端和服务端调用 Future 在创建后被丢弃时，计数结果为 `dropped`，耗时计入直至本地丢弃；这不表示远端取消或副作用回滚。执行保护在可独立调用的边界保留，未根据层数直接删除。
+
+注册器、事件处理和锁执行内部的一次性调用直接使用 `execution::Call`，不再经过额外的 Layer 和 oneshot 克隆；原执行范围检查不变。`just execution-layer-bench` 在开发构建下比较直接调用、单次 Call 与一至三层保护，不代表优化构建或生产负载；一次本机 5 万次调用样本中分别约为 352、1735、1712、3696、5655 ns/次，结果受机器和构建模式影响。
+
 测试依赖按验证范围收紧：通用 crate 使用测试 codec 验证其协议和处理链；Protobuf 适配专项测试位于 `tok-protobuf`。NATS、session 和 gateway 的部分真实协议组合测试使用测试用 prost codec，不反向依赖 `tok-protobuf`。
 
 ## 使用与失败边界

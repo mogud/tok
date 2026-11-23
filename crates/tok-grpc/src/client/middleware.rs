@@ -77,10 +77,18 @@ enum State<S: TowerService<Request<PreparedCall<T>>, Error = Status>, T> {
 /// 一次客户端执行的 Future，包含内部就绪等待，保留输入和处理者的真实生命周期。
 ///
 /// 丢弃后不继续驱动内层 Future，不保证回滚远端副作用；不启动后台任务或自动重试。
+/// 调用 Future 创建后若被丢弃，指标记为 dropped，不表示远端已取消。
 pub struct ResponseFuture<S: TowerService<Request<PreparedCall<T>>, Error = Status>, T> {
     state: State<S, T>,
     metrics: Option<Metrics>,
     context: tok_execution::Context,
+}
+impl<S: TowerService<Request<PreparedCall<T>>, Error = Status>, T> Drop for ResponseFuture<S, T> {
+    fn drop(&mut self) {
+        if let Some(metrics) = self.metrics.take() {
+            self.context.span().in_scope(|| metrics.record_dropped());
+        }
+    }
 }
 impl<S, T> ResponseFuture<S, T>
 where
@@ -165,11 +173,17 @@ struct Metrics {
     started: std::time::Instant,
 }
 impl Metrics {
+    fn record_dropped(&self) {
+        self.record_result("dropped");
+    }
     fn record<T>(&self, result: &Result<T, Status>) {
-        metrics::histogram!("tok_grpc_client_duration_seconds", "service_name" => self.target.service_name.clone()).record(self.started.elapsed().as_secs_f64());
-        metrics::counter!("tok_grpc_client_calls_total", "service_name" => self.target.service_name.clone(), "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
+        self.record_result(if result.is_ok() { "ok" } else { "error" });
         if let Err(status) = result {
             tracing::error!(node_id = %self.target.node_id, service_name = %self.target.service_name, code = ?status.code(), "内部 RPC 失败，未自动重试");
         }
+    }
+    fn record_result(&self, result: &'static str) {
+        metrics::histogram!("tok_grpc_client_duration_seconds", "service_name" => self.target.service_name.clone()).record(self.started.elapsed().as_secs_f64());
+        metrics::counter!("tok_grpc_client_calls_total", "service_name" => self.target.service_name.clone(), "result" => result).increment(1);
     }
 }
