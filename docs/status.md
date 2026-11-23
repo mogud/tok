@@ -53,6 +53,8 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 
 正文 Protobuf 便捷入口集中在 `tok-protobuf`：`events`、`message`、`nats` 和 `session` feature 分别提供事件、消息、NATS 发布与逻辑会话扩展；基础 `Codec` 不依赖这些扩展。`tok-message`、`tok-events`、`tok-nats`、`tok-session` 和 `tok-gateway` 不反向依赖正文适配。gateway 的事件转发与通知使用调用方提供的 codec；逻辑会话 timer 参数也使用通用解码器。框架协议和 NATS 事件信封仍使用各自的 Protobuf 线格式。
 
+Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。
+
 测试依赖按验证范围收紧：通用 crate 使用测试 codec 验证其协议和处理链；Protobuf 适配专项测试位于 `tok-protobuf`。NATS、session 和 gateway 的部分真实协议组合测试使用测试用 prost codec，不反向依赖 `tok-protobuf`。
 
 ## 使用与失败边界

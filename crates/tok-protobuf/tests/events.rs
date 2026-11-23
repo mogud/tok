@@ -77,7 +77,7 @@ async fn protobuf_events_use_common_registry_and_preserve_delivery_policy() {
     let event = Envelope::new(EventId::generate(), Persistent {}).unwrap();
     assert!(matches!(
         tok_protobuf::events::immediate(&event),
-        Err(tok_events::Error::Unsupported(_))
+        Err(tok_events::Error::Unsupported("该入口仅接受即时事件"))
     ));
     assert_eq!(
         tok_protobuf::events::publication(&event).unwrap().delivery,

@@ -2265,6 +2265,7 @@ dependencies = [
 name = "tok-protobuf"
 version = "0.1.0"
 dependencies = [
+ "async-nats",
  "prost",
  "tok-core",
  "tok-events",

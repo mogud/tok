@@ -14,7 +14,7 @@ pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message,
 /// 编码即时事件，拒绝持久投递要求。
 pub fn immediate<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
     if E::DELIVERY != DeliveryPolicy::Immediate {
-        return Err(Error::Unsupported("Core NATS 不支持持久化"));
+        return Err(Error::Unsupported("该入口仅接受即时事件"));
     }
     encode(event)
 }
