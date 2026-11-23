@@ -11,6 +11,8 @@ tok-events.workspace = true
 tok-execution.workspace = true
 tok-lifecycle.workspace = true
 tok-core.workspace = true
+prost.workspace = true
+tok-proto.workspace = true
 async-nats.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
@@ -23,9 +25,7 @@ tracing-opentelemetry.workspace = true
 metrics.workspace = true
 
 [dev-dependencies]
-prost.workspace = true
 uuid.workspace = true
-tok-proto.workspace = true
 
 [lints]
 workspace = true

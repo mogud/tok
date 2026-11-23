@@ -2077,12 +2077,10 @@ name = "tok-events"
 version = "0.1.0"
 dependencies = [
  "opentelemetry",
- "prost",
  "thiserror",
  "tok-core",
  "tok-execution",
  "tok-lifecycle",
- "tok-proto",
  "tokio",
  "tokio-util",
  "tower",

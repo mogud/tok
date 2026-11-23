@@ -10,7 +10,7 @@ use crate::nats;
 use async_nats::jetstream::consumer::{AckPolicy, pull};
 use futures_util::StreamExt;
 use std::{sync::Arc, time::Duration};
-use tok_events::{self as events, Error, Message, Outcome, Subscriber, Task, interest::Transport};
+use tok_events::{self as events, Error, Outcome, Subscriber, Task, interest::Transport};
 use tok_execution::Request;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -180,7 +180,7 @@ async fn run(
         if received.length > bus.config.max_message_bytes {
             return Err(Error::InvalidInput("JetStream 事件超出上限"));
         }
-        let mut message = Message::decode(&received.payload, bus.config.max_message_bytes)?;
+        let mut message = crate::wire::decode(&received.payload, bus.config.max_message_bytes)?;
         let subject = bus.subject(&message.topic, &message.event_type).replacen(
             "tok.events.",
             "tok.persistent.",

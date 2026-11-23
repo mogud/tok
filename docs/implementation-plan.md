@@ -61,7 +61,7 @@ P1–P7 的既有验收保留在下文。以下专项承接此后的边界调整
 
 NATS 适配已迁入 `tok-nats`；`tok-events` 保留事件契约、传输接口和处理链，不依赖 protobuf 正文适配，注册表可安装自定义正文解码器。通用发布契约携带投递策略；默认 NATS 实现仍使用 protobuf 编码事件信封，不限定业务正文编码。
 
-正文编码进一步抽象：`tok-core::codec` 声明 Encode / Decode，`tok-protobuf` 提供可选 prost 适配；编号消息及事件注册表继续负责各自派发，并允许安装其他正文编解码器。`tok-events` 固定负责框架信封的 protobuf 编解码，`tok-nats` 不依赖 protobuf 正文适配，但使用该信封协议。验收覆盖自定义消息/事件正文、原执行范围与错误、protobuf 回归及真实 NATS；当前执行结果以状态文档为准。
+正文编码进一步抽象：`tok-core::codec` 声明 Encode / Decode，`tok-protobuf` 提供可选 prost 适配；编号消息及事件注册表继续负责各自派发，并允许安装其他正文编解码器。`tok-events` 只提供与传输无关的事件模型，`tok-nats` 在传输边界负责 protobuf 信封编解码，不依赖 protobuf 正文适配。其他后端自行约定信封格式。验收覆盖自定义消息/事件正文、原执行范围与错误、protobuf 回归及真实 NATS；当前执行结果以状态文档为准。
 
 Protobuf 便捷接口集中于 `tok-protobuf`，通过 `events`、`message`、`nats` 和 `session` feature 按需安装扩展；通用 crate 只接收 codec 或编码函数。逻辑会话请求、事件和 timer 均可安装自定义正文解码器；NATS 发布在取得容量后编码并保留原执行范围。
 

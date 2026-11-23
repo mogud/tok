@@ -370,7 +370,7 @@ async fn subject_interest_filters_unrelated_traffic_and_rejects_forged_body_type
     let raw = async_nats::connect(config.url.as_str()).await.unwrap();
     raw.publish(
         format!("tok.events.{}.d.{}", config.namespace, Recorded::NAME),
-        message().encode(4096).unwrap().into(),
+        tok_nats::wire::encode(&message(), 4096).unwrap().into(),
     )
     .await
     .unwrap();
@@ -1280,38 +1280,48 @@ async fn topic_routes_isolate_default_named_namespaces_and_groups_and_reject_for
     );
     let subject = format!("tok.events.{}.{token}.{}", config.namespace, Routed::NAME);
     let forged = test_events::immediate(&event(b.clone(), 888)).unwrap();
-    raw.publish(subject.clone(), forged.encode(4096).unwrap().into())
-        .await
-        .unwrap();
+    raw.publish(
+        subject.clone(),
+        tok_nats::wire::encode(&forged, 4096).unwrap().into(),
+    )
+    .await
+    .unwrap();
     let correct = test_events::immediate(&event(a.clone(), 777)).unwrap();
     raw.publish(
         format!("tok.events.{}.d.{}", config.namespace, Routed::NAME),
-        correct.encode(4096).unwrap().into(),
+        tok_nats::wire::encode(&correct, 4096).unwrap().into(),
     )
     .await
     .unwrap();
     raw.publish(
         format!("tok.events.{}.invalid.{}", config.namespace, Routed::NAME),
-        correct.encode(4096).unwrap().into(),
+        tok_nats::wire::encode(&correct, 4096).unwrap().into(),
     )
     .await
     .unwrap();
-    let mut invalid =
-        tok_proto::internal::v1::EventEnvelope::decode(correct.encode(4096).unwrap().as_slice())
-            .unwrap();
+    let mut invalid = tok_proto::internal::v1::EventEnvelope::decode(
+        tok_nats::wire::encode(&correct, 4096).unwrap().as_slice(),
+    )
+    .unwrap();
     invalid.topic = Some(String::new());
     raw.publish(subject.clone(), invalid.encode_to_vec().into())
         .await
         .unwrap();
     let mut wrong_type = correct.clone();
     wrong_type.event_type = Recorded::NAME.into();
-    raw.publish(subject.clone(), wrong_type.encode(4096).unwrap().into())
-        .await
-        .unwrap();
+    raw.publish(
+        subject.clone(),
+        tok_nats::wire::encode(&wrong_type, 4096).unwrap().into(),
+    )
+    .await
+    .unwrap();
     // 同一连接的有效尾标保证前序坏包已在每个匹配订阅中被处理。
-    raw.publish(subject, correct.encode(4096).unwrap().into())
-        .await
-        .unwrap();
+    raw.publish(
+        subject,
+        tok_nats::wire::encode(&correct, 4096).unwrap().into(),
+    )
+    .await
+    .unwrap();
     wait(&captures[2], 21).await;
     wait(&captures[4], 24).await;
     wait(&captures[7], 21).await;

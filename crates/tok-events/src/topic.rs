@@ -23,9 +23,6 @@ impl Topic {
     pub fn as_str(&self) -> Option<&str> {
         self.0.as_deref()
     }
-    pub(crate) fn from_wire(name: Option<String>) -> Result<Self, Error> {
-        name.map_or_else(|| Ok(Self::default()), Self::named)
-    }
 }
 
 /// 订阅匹配范围；All 仅用于订阅，不能成为发布主题。
