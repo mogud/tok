@@ -344,7 +344,7 @@ impl Bus {
         self.send(message).await
     }
     async fn send_persistent(&self, message: &Message) -> Result<(), Error> {
-        let bytes = message.encode(self.config.max_message_bytes)?;
+        let bytes = crate::wire::encode(message, self.config.max_message_bytes)?;
         let trace = &message.trace_context;
         let headers_len = if trace.traceparent.is_none() && trace.tracestate.is_none() {
             0
@@ -387,7 +387,7 @@ impl Bus {
         .map_err(|_| Error::Unavailable("JetStream 发布确认超时，结果未知"))?
     }
     async fn send(&self, message: &Message) -> Result<(), Error> {
-        let bytes = message.encode(self.config.max_message_bytes)?;
+        let bytes = crate::wire::encode(message, self.config.max_message_bytes)?;
         let headers_len = if message.trace_context.traceparent.is_none()
             && message.trace_context.tracestate.is_none()
         {
@@ -559,7 +559,7 @@ impl Subscription {
                     };
                     if trace.validate().is_err() { tracing::error!("拒绝无效的 NATS 追踪头"); continue; }
                     let wire_subject = message.subject.as_str();
-                    let mut message = match Message::decode(&message.payload, self.bus.config.max_message_bytes) {
+                    let mut message = match crate::wire::decode(&message.payload, self.bus.config.max_message_bytes) {
                         Ok(message) => message,
                         Err(_) => { tracing::error!("拒绝无效的 NATS 事件，不重试"); continue; }
                     };

@@ -5,5 +5,7 @@
 /// JetStream 持久事件消费。
 pub mod jetstream;
 mod nats;
+/// NATS 使用的事件信封线格式。
+pub mod wire;
 
 pub use nats::{Bus, Config, Subscription};

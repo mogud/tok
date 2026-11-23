@@ -35,7 +35,7 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 | 应用组装 | [Application](../crates/tok/src/application.rs) 复用共同 Factory / Builder，配置驱动共享监听、发现、就绪与退出；[RPC 组装](../crates/tok/src/application/rpc.rs) 自动注入初始化绑定 | 自定义 protobuf 可逐服务绑定，或显式注册完整端点；同一端点不混用两种方式 |
 | 无端点服务 | ServiceConfig.endpoint 可省略，纯事件/后台服务使用同一生命周期 | 不发布网络地址，不注入 application::Binding；需要发现查询时由组装层注入 |
 | 执行与中间件 | [execution::Context](../crates/tok-execution/src/context.rs)、[Request / Tower Layer](../crates/tok-execution/src/lib.rs) 用于 RPC、事件、timer 与网关消息链 | 保留具体协议、输入/结果类型、可信入口校验和调度边界，无通用路由器/熔断器 |
-| 正文编解码 | [codec](../crates/tok-core/src/codec.rs) 定义 Encode / Decode；[tok-protobuf](../crates/tok-protobuf/src/lib.rs) 是可选 prost 适配，消息和事件均支持自定义正文编码 | 框架事件信封固定使用 protobuf；具体编解码错误在本地作为来源保留，协议边界映射为协议错误 |
+| 正文编解码 | [codec](../crates/tok-core/src/codec.rs) 定义 Encode / Decode；[tok-protobuf](../crates/tok-protobuf/src/lib.rs) 是可选 prost 适配，消息和事件均支持自定义正文编码 | NATS 事件信封使用 protobuf；具体正文编解码错误在本地作为来源保留，协议边界映射为协议错误 |
 | 服务生命周期 | Factory / Init 初始化，Builder → Prepared → Running 消费式编排；task::Supervisor 驱动有界工作 | 主任务、后台故障及退出期限由所有者监督，不创建隐藏的任务运行时 |
 | RPC | [tok-grpc](../crates/tok-grpc/src/lib.rs) 提供连接、端点和通用执行；[tok-message](../crates/tok-message/src/lib.rs) 提供普通业务 RPC 与可选请求锁；[tok-session](../crates/tok-session/src/lib.rs) 提供 logic RPC、事件与 timer 适配 | RPC 工厂初始化必须安装处理链，未安装不发布；同一端点不能覆盖同名 protobuf 服务 |
 | 事件 | [Registry](../crates/tok-events/src/registry.rs) 本地借用及远程解码共用处理表，有序多处理者、原始错误及 Arc 保留 | 本地 dispatch 显式等待；远程发布不等待业务结果，不提供事务或隐式去重 |

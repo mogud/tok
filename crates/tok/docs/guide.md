@@ -484,7 +484,7 @@ codec::Registry / message::Registry 的最后一个泛型参数 G 是底层 Regi
 
 `message::Registry` 的 `register_service_with_codec` 接受独立的请求解码器与回应编码器；导入 `tok::protobuf::message::RegistryExt` 后，`register` / `register_service` 使用 `tok::protobuf::Codec` 提供便捷入口。非零检查发生在注册请求及回应编号时；注入自定义底层注册器后，其直接派发行为由该实现定义。`message::Error` 表达注册配置错误，派发失败保留底层派发错误与执行停止原因。
 
-正文契约由 [`core::codec::Encode`] 和 [`core::codec::Decode`] 分别定义，错误类型由实现决定。`tok-protobuf` 提供 prost 正文适配及可选扩展：`events`、`message`、`nats`、`session` feature 分别启用对应便捷入口；不选择扩展时只依赖基本编解码契约。事件可用 `Publication::with_codec` 编码，通过 `events::Registry::enable_codec` 注册解码器。`tok-events` 固定负责框架事件信封的 protobuf 编解码；`tok-nats` 使用该信封，但不要求业务正文使用 protobuf。Cargo feature 会在依赖图中合并。
+正文契约由 [`core::codec::Encode`] 和 [`core::codec::Decode`] 分别定义，错误类型由实现决定。`tok-protobuf` 提供 prost 正文适配及可选扩展：`events`、`message`、`nats`、`session` feature 分别启用对应便捷入口；不选择扩展时只依赖基本编解码契约。事件可用 `Publication::with_codec` 编码，通过 `events::Registry::enable_codec` 注册解码器。`tok-nats` 在传输边界负责 protobuf 事件信封编解码，业务正文可选择其他编码；其他传输后端自行约定线格式。Cargo feature 会在依赖图中合并。
 
 protobuf 派发路径直接借用 Message.key 调用底层 Registry，不要求键实现 Clone；自定义底层实现和 trait 对象可以使用不可克隆的键。注册回应键与默认静态 Table 的 Clone 约束保持不变，不代表默认表也支持不可克隆的键。
 

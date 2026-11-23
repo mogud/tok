@@ -1673,7 +1673,9 @@ async fn client_cannot_submit_server_events_or_send_notify_frames() {
         b"forged",
     ));
     // 即使业务正文是完整 broker 事件编码，也只能走普通请求表。
-    client.request(2, 999, &event.encode(4096).unwrap()).await;
+    client
+        .request(2, 999, &tok_nats::wire::encode(&event, 4096).unwrap())
+        .await;
     assert!(
         matches!(client.read().await, Content::Response(response) if response.error_code == ErrorCode::UnknownMessage as u32)
     );
