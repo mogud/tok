@@ -262,6 +262,14 @@ impl OwnershipStore for MemoryOwnership {
             if state
                 .records
                 .get(key)
+                .is_some_and(|record| record.expires <= Instant::now())
+            {
+                state.records.remove(key);
+                return Ok(false);
+            }
+            if state
+                .records
+                .get(key)
                 .is_some_and(|record| record.ownership == ownership)
             {
                 state.records.remove(key);

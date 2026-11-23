@@ -30,6 +30,23 @@ fn player(node_id: &str) -> ServiceDescriptor {
 }
 
 #[test]
+fn invalid_descriptor_is_rejected_without_changing_directory() {
+    let directory = MemoryDirectory::default();
+    let mut invalid = player(" ");
+    assert!(matches!(
+        directory.register(invalid.clone()),
+        Err(tok_core::discovery::Error::InvalidInput(_))
+    ));
+    invalid.node_id = "node".into();
+    invalid.address = "0.0.0.0:7001".parse().unwrap();
+    assert!(matches!(
+        directory.register(invalid),
+        Err(tok_core::discovery::Error::InvalidInput(_))
+    ));
+    assert!(directory.snapshot("player").unwrap().is_empty());
+}
+
+#[test]
 fn cloned_directory_shares_registration_and_removal() {
     let directory = MemoryDirectory::default();
     let reader = directory.clone();

@@ -42,6 +42,7 @@ impl DirectoryWatch for Changes {
 impl MemoryDirectory {
     /// 注册节点业务服务并通知订阅者，重复身份保留原条目并返回错误。
     pub fn register(&self, service: ServiceDescriptor) -> Result<()> {
+        super::validate_service(&service)?;
         let mut services = self.services.write().map_err(|_| Error::StateUnavailable)?;
         let key = (service.node_id.clone(), service.service_name.clone());
         match services.entry(key) {

@@ -71,7 +71,7 @@ client-smoke:
 
 # Redis 集成测试需要真实 Redis，TOK_TEST_REDIS_URL 默认 redis://127.0.0.1:6379/
 redis-test:
-    cargo test -p tok-infra --test redis_discovery --locked -- --ignored
+    cargo test -p tok-infra --features redis --test redis_discovery --locked -- --ignored
 
 # 启动独立游戏和网关进程验证跨进程调用、注销、重启与崩溃过期
 redis-smoke:
@@ -79,11 +79,18 @@ redis-smoke:
 
 # 验证 Redis session 所有权的竞争、条件操作、过期与 epoch 精度
 ownership-test:
-    cargo test -p tok-infra --test redis_ownership --locked -- --ignored
+    cargo test -p tok-infra --features redis,ownership --test redis_ownership --locked -- --ignored
 
 # 验证真实 Redis 请求锁的跨进程竞争、过期及条件释放
 locks-test:
-    cargo test -p tok-infra --test redis_locks --locked -- --ignored
+    cargo test -p tok-infra --features redis --test redis_locks --locked -- --ignored
+
+# 分别检查基础设施的内存实现及 Redis / session 所有权 feature
+infra-feature-check:
+    cargo check -p tok-infra --no-default-features --locked
+    cargo check -p tok-infra --no-default-features --features redis --locked
+    cargo check -p tok-infra --no-default-features --features ownership --locked
+    cargo check -p tok-infra --no-default-features --features redis,ownership --locked
 
 # 验证独立网关进程共享所有权、租约丢失和崩溃过期
 ownership-smoke:

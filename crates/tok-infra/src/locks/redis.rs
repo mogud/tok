@@ -14,6 +14,10 @@ const RELEASE: &str =
 
 /// Redis 请求锁配置，与 session 所有权和服务发现独立。
 #[derive(Clone)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "根重导出的配置名用于区分 Redis 后端。"
+)]
 pub struct RedisConfig {
     /// Redis URL；Debug 隐藏连接凭据，构造时不连接。
     pub url: String,

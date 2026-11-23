@@ -8,13 +8,18 @@ license.workspace = true
 
 [dependencies]
 tok-core.workspace = true
-tok-session.workspace = true
+tok-session = { workspace = true, optional = true }
 tokio.workspace = true
-tokio-util.workspace = true
-redis.workspace = true
+tokio-util = { workspace = true, optional = true }
+redis = { workspace = true, optional = true }
 uuid.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+default = []
+redis = ["dep:redis", "dep:serde", "dep:serde_json", "dep:tokio-util"]
+ownership = ["dep:tok-session"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

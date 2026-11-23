@@ -53,6 +53,10 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 
 正文 Protobuf 便捷入口集中在 `tok-protobuf`：`events`、`message`、`nats` 和 `session` feature 分别提供事件、消息、NATS 发布与逻辑会话扩展；基础 `Codec` 不依赖这些扩展。`tok-message`、`tok-events`、`tok-nats`、`tok-session` 和 `tok-gateway` 不反向依赖正文适配。gateway 的事件转发与通知使用调用方提供的 codec；逻辑会话 timer 参数也使用通用解码器。框架协议和 NATS 事件信封仍使用各自的 Protobuf 线格式。
 
+tok-infra 的内存发现、请求锁及路由默认可用；Redis 后端由 `redis` feature 开启，session 所有权由 `ownership` feature 开启，Redis 所有权需要两者。内存与 Redis 服务注册使用相同的基础身份和地址校验；Redis 发现遇到存活但缺失正文、超大或没有租期的节点记录时拒绝刷新，Redis 所有权的转移迟到检查使用实际写入的毫秒租期，内存所有权释放已过期租约返回 false。`just infra-feature-check` 单独检查各 feature 组合，现有 Redis 专项命令显式启用对应 feature。
+
+Redis 发现的 `max_nodes` 是快照读取上限而不是全局注册容量；超限使刷新失败。Redis 所有权的 epoch 和最新登录标记在租约失效后保留，以维持代次及重登校验，主体增长会带来持久键增长，需要部署侧规划回收策略；不能删除标记后仍接受旧凭证快速重登。
+
 Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。
 
 Tower 执行适配在 `call` 中等待内层就绪，以便使用请求的期限和取消；适配器外侧的 `LoadShed` 不能直接观察内层容量。需要入口过载拒绝时，按 `LoadShed → 共享并发限制 → 执行适配 → 处理链` 组装；内层并发限制不能限制等待中的调用数量。gRPC 客户端和服务端调用 Future 在创建后被丢弃时，计数结果为 `dropped`，耗时计入直至本地丢弃；这不表示远端取消或副作用回滚。执行保护在可独立调用的边界保留，未根据层数直接删除。

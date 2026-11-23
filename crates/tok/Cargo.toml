@@ -15,7 +15,7 @@ tok-events.workspace = true
 tok-nats.workspace = true
 tok-protobuf = { workspace = true, features = ["events", "message", "nats", "session"] }
 tok-gateway.workspace = true
-tok-infra.workspace = true
+tok-infra = { workspace = true, features = ["redis", "ownership"] }
 tok-grpc.workspace = true
 tok-message.workspace = true
 tok-observability.workspace = true

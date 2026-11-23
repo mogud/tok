@@ -1,4 +1,5 @@
 //! Redis 所有权的真实原子竞争、代次精度与失效语义。
+#![cfg(all(feature = "redis", feature = "ownership"))]
 
 use std::time::Duration;
 use tok_core::Identity as SessionOwner;
