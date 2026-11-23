@@ -24,6 +24,7 @@ nats = ["events", "dep:tok-nats", "dep:tok-execution"]
 session = ["message", "events", "dep:tok-session", "dep:tonic"]
 
 [dev-dependencies]
+async-nats.workspace = true
 tok-execution.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

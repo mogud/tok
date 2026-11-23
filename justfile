@@ -21,6 +21,14 @@ lifecycle-smoke:
 test:
     cargo test --workspace --locked
 
+# 分别检查 protobuf 的基础 codec 和各适配 feature，避免 workspace feature 合并掩盖依赖问题
+protobuf-feature-check:
+    cargo check -p tok-protobuf --no-default-features --locked
+    cargo check -p tok-protobuf --no-default-features --features events --locked
+    cargo check -p tok-protobuf --no-default-features --features message --locked
+    cargo check -p tok-protobuf --no-default-features --features nats --locked
+    cargo check -p tok-protobuf --no-default-features --features session --locked
+
 # 格式化 Rust 代码
 fmt:
     cargo fmt --all
@@ -112,6 +120,7 @@ nats-test:
 # 需要开启 JetStream 的真实 NATS；TOK_TEST_JETSTREAM_URL 默认本机 14223
 jetstream-test:
     cargo test -p tok-nats --test jetstream --locked -- --ignored
+    cargo test -p tok-protobuf --features nats --test jetstream --locked -- --ignored
 
 # 使用真实 NATS、TCP 与内部 RPC 验证转发与广播
 nats-smoke:
