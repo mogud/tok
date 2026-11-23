@@ -9,6 +9,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+// 显式载体优先；没有显式载体时仅从请求范围注入，不依赖当前任务 span。
+fn request_trace(trace: &mut events::TraceContext, context: &tok_execution::Context) {
+    if *trace == events::TraceContext::default() {
+        opentelemetry::global::get_text_map_propagator(|propagator| {
+            propagator.inject_context(&context.span().context(), trace);
+        });
+    }
+}
+
 /// 独立于发现与所有权的 NATS 开发配置；构造和校验不建立网络连接。
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -149,7 +158,10 @@ impl Bus {
         )
         .await
         .map_err(|_| Error::Unavailable("NATS 连接超时"))?
-        .map_err(|_| Error::Unavailable("NATS 连接失败"))?;
+        .map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "NATS 连接失败");
+            Error::Unavailable("NATS 连接失败")
+        })?;
         let publishing = Arc::new(tokio::sync::Semaphore::new(config.client_capacity));
         let subscription = Arc::new(tokio::sync::Semaphore::new(config.max_subscriptions));
         let setups = Arc::new(tokio::sync::Semaphore::new(
@@ -223,7 +235,7 @@ impl Bus {
             .map_err(|_| Error::Unavailable("NATS 回环清理失败"))?;
         Ok(())
     }
-    /// 构造接受共同执行请求的发布 Service，保留本地范围并从其 Span 提取追踪。
+    /// 构造接受共同执行请求的发布 Service，保留本地范围；显式追踪载体优先，否则使用请求 Span。
     ///
     /// 成功仅表示客户端接受发布，不传输 Extensions 或发布者的执行期限。
     pub fn publisher(
@@ -244,13 +256,7 @@ impl Bus {
                 let bus = bus.clone();
                 async move {
                     let mut message = request.input;
-                    let mut trace = events::TraceContext::default();
-                    opentelemetry::global::get_text_map_propagator(|propagator| {
-                        propagator.inject_context(&request.context.span().context(), &mut trace);
-                    });
-                    if trace.traceparent.is_some() {
-                        message.trace_context = trace;
-                    }
+                    request_trace(&mut message.trace_context, &request.context);
                     bus.publish(&message)
                         .await
                         .map(tok_execution::Response::new)
@@ -262,7 +268,8 @@ impl Bus {
             tok_execution::Error::Inner(error) => error,
         })
     }
-    /// 在当前调用范围内编码并发布强类型事件；本地能力不进入事件正文。
+    /// 在当前调用范围内编码并发布强类型事件；显式追踪载体优先，否则使用请求 Span。
+    /// 本地能力不进入事件正文。
     pub async fn publish_request_with<E: events::Event, F>(
         &self,
         request: tok_execution::Request<events::Envelope<E>>,
@@ -284,18 +291,9 @@ impl Bus {
                             .publishing
                             .try_acquire()
                             .map_err(|_| Error::CapacityExceeded)?;
-                        let explicit_trace = request.input.trace_context.clone();
                         let mut message = encode(&request.input)?;
-                        // 本次调用使用显式载体或请求 span，不能沿用当前任务的隐式 span。
-                        message.trace_context = explicit_trace;
-                        let mut trace = events::TraceContext::default();
-                        opentelemetry::global::get_text_map_propagator(|propagator| {
-                            propagator
-                                .inject_context(&request.context.span().context(), &mut trace);
-                        });
-                        if trace.traceparent.is_some() {
-                            message.trace_context = trace;
-                        }
+                        message.trace_context = request.input.trace_context.clone();
+                        request_trace(&mut message.trace_context, &request.context);
                         request.context.check().map_err(Error::Stopped)?;
                         match E::DELIVERY {
                             events::DeliveryPolicy::Immediate => bus.send(&message).await,
@@ -378,9 +376,14 @@ impl Bus {
             let ack = context
                 .publish_with_headers(subject, headers, bytes.into())
                 .await
-                .map_err(|_| Error::Unavailable("JetStream 发布失败"))?;
-            ack.await
-                .map_err(|_| Error::Unavailable("JetStream 发布确认失败"))?;
+                .map_err(|error| {
+                    tracing::warn!(kind = ?error.kind(), "JetStream 发布失败");
+                    Error::Unavailable("JetStream 发布失败")
+                })?;
+            ack.await.map_err(|error| {
+                tracing::warn!(kind = ?error.kind(), "JetStream 发布确认失败");
+                Error::Unavailable("JetStream 发布确认失败")
+            })?;
             Ok(())
         })
         .await
@@ -426,7 +429,10 @@ impl Bus {
                     bytes.into(),
                 )
                 .await
-                .map_err(|_| Error::Unavailable("NATS 发布失败"))
+                .map_err(|error| {
+                    tracing::warn!(kind = ?error.kind(), "NATS 发布失败");
+                    Error::Unavailable("NATS 发布失败")
+                })
         })
         .await
         .unwrap_or(Err(Error::Unavailable("NATS 发布入队超时")));
@@ -489,7 +495,10 @@ impl Bus {
                 } else {
                     self.client.subscribe(subject).await
                 }
-                .map_err(|_| Error::Unavailable("NATS 订阅失败"))?;
+                .map_err(|error| {
+                    tracing::warn!(kind = ?error.kind(), "NATS 订阅失败");
+                    Error::Unavailable("NATS 订阅失败")
+                })?;
                 subscribers.push(subscriber);
             }
             self.confirm_subscriptions().await
@@ -655,14 +664,7 @@ impl events::Publisher for Bus {
                                 .try_acquire()
                                 .map_err(|_| Error::CapacityExceeded)?;
                             let mut message = request.input.message;
-                            let mut trace = events::TraceContext::default();
-                            opentelemetry::global::get_text_map_propagator(|propagator| {
-                                propagator
-                                    .inject_context(&request.context.span().context(), &mut trace);
-                            });
-                            if trace.traceparent.is_some() {
-                                message.trace_context = trace;
-                            }
+                            request_trace(&mut message.trace_context, &request.context);
                             match request.input.delivery {
                                 events::DeliveryPolicy::Immediate => bus.send(&message).await,
                                 events::DeliveryPolicy::Persistent => {

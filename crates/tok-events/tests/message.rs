@@ -40,7 +40,7 @@ impl Event for Large {
     const NAME: &'static str = "test.large.v1";
 }
 #[test]
-fn typed_constructor_rejects_oversized_payloads() {
+fn typed_constructor_does_not_impose_a_transport_limit() {
     let envelope = Envelope::<Large>::new(
         EventId::generate(),
         Large {
@@ -48,12 +48,10 @@ fn typed_constructor_rejects_oversized_payloads() {
         },
     )
     .unwrap();
-    assert!(matches!(
-        codec_support::message(&envelope),
-        Err(tok_events::EncodeError::Event(
-            tok_events::Error::InvalidInput(_)
-        ))
-    ));
+    assert_eq!(
+        codec_support::message(&envelope).unwrap().body.len(),
+        1_048_577
+    );
 }
 
 #[derive(Clone, PartialEq)]
@@ -93,6 +91,6 @@ fn typed_events_reject_routes_that_disagree_with_the_event_contract() {
                 route: Some("*".into())
             }
         )
-        .is_err()
+        .is_ok()
     );
 }

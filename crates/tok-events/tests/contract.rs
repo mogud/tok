@@ -2,6 +2,18 @@
 mod support;
 use tok_events::{DeliveryPolicy, Envelope, Event, EventId, TraceContext};
 
+#[test]
+fn propagator_empty_tracestate_is_omitted() {
+    use opentelemetry::propagation::Injector as _;
+    let mut carrier = TraceContext {
+        traceparent: Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into()),
+        tracestate: Some("vendor=value".into()),
+    };
+    carrier.set("tracestate", String::new());
+    assert_eq!(carrier.tracestate, None);
+    carrier.validate().unwrap();
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reward(u64);
 impl Event for Reward {

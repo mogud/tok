@@ -4,9 +4,6 @@ use tok_events::{DeliveryPolicy, EncodeError, Envelope, Error, Event, Message, P
 
 /// 编码事件正文并保留事件契约；投递策略由发布后端处理。
 pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
-    if event.payload.encoded_len() > 1_048_576 {
-        return Err(Error::InvalidInput("事件正文超出上限"));
-    }
     match Message::from_codec(event, &crate::Codec) {
         Ok(message) => Ok(message),
         Err(EncodeError::Event(error)) => Err(error),
@@ -24,8 +21,7 @@ pub fn immediate<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Messa
 
 /// 编码事件和业务指定的投递要求。
 pub fn publication<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Publication, Error> {
-    let mut message = encode(event)?;
-    message.trace_context = event.trace_context.clone();
+    let message = encode(event)?;
     Ok(Publication {
         message,
         delivery: E::DELIVERY,

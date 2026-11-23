@@ -221,13 +221,6 @@ impl<C: Send, O, F> Registry<C, O, F> {
                 .map_err(|error| DecodeFailure::Codec(Box::new(error)))
         })
     }
-    /// 为已注册事件安装自定义正文解码器；解码后仍校验事件 topic 契约。
-    pub fn enable_decoder<E: Event>(
-        &mut self,
-        decode: fn(&[u8]) -> Result<E, Error>,
-    ) -> Result<(), Error> {
-        self.install_decoder::<E>(move |body| decode(body).map_err(DecodeFailure::Invalid))
-    }
     fn install_decoder<E: Event>(
         &mut self,
         decode: impl Fn(&[u8]) -> Result<E, DecodeFailure> + Send + Sync + 'static,
@@ -277,6 +270,7 @@ impl<C: Send, O, F> Registry<C, O, F> {
         Self::execute(entry, state, execution, request.input).await
     }
     /// 解码一次后执行同一注册链；保留原 `Arc<Message>` 于扩展中，转发不得重新编码。
+    /// 此入口不施加正文大小上限，传输适配器应在接收和解码前执行自己的限制。
     pub async fn receive(
         &self,
         state: &mut C,
@@ -284,7 +278,7 @@ impl<C: Send, O, F> Registry<C, O, F> {
     ) -> Result<Response<Vec<O>>, DispatchError<F>> {
         request
             .input
-            .validate(1_048_576)
+            .validate(usize::MAX)
             .map_err(DispatchError::Invalid)?;
         let mut execution = event_request(
             &request,

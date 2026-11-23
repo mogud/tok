@@ -2,6 +2,7 @@ use crate::{DeliveryPolicy, EncodeError, Envelope, Event, Message, Task};
 use tok_execution::{Request, Response};
 
 /// 传输无关的已编码发布，投递要求不因编码而丢失。
+/// 类型化构造采用事件声明的策略；直接构造时由调用方负责选择策略。
 #[derive(Clone, Debug)]
 pub struct Publication {
     /// 已编码事件。
@@ -15,8 +16,7 @@ impl Publication {
         event: &Envelope<E>,
         codec: &C,
     ) -> Result<Self, EncodeError<C::Error>> {
-        let mut message = Message::from_codec(event, codec)?;
-        message.trace_context = event.trace_context.clone();
+        let message = Message::from_codec(event, codec)?;
         Ok(Self {
             message,
             delivery: E::DELIVERY,

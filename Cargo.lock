@@ -2210,6 +2210,7 @@ dependencies = [
  "futures-util",
  "metrics",
  "opentelemetry",
+ "opentelemetry_sdk",
  "prost",
  "serde",
  "tok-core",
@@ -2222,6 +2223,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-opentelemetry",
+ "tracing-subscriber",
  "uuid",
 ]
 
