@@ -2,7 +2,7 @@
 
 本文只描述当前 Frame 版本 3 及方向校正必须保留的执行边界，不混用早期版本行为。原始定义见 [client.proto](../crates/tok-proto/proto/tok/client/v1/client.proto)，代码用法见 [Rust 用户指南](../crates/tok/docs/guide.md)，旧版本记录见[协议演进历史](client-session-history.md)。
 
-gateway 是通用服务设施的扩展，连接与会话状态机仍承担本协议。目标执行上下文和消息/事件 Layer 见[服务运行模型](service-runtime.md)，实现顺序见[实施计划](implementation-plan.md)。本轮未授权改变现行客户端协议；新增接口不得绕过认证、所有权或 session FIFO。
+gateway 是通用服务设施的扩展，连接与会话状态机仍承担本协议。目标执行上下文和消息/事件 Layer 见[服务运行模型](service-runtime.md)，实现顺序见[实施计划](implementation-plan.md)。协议变更应同步规范和验收；新增接口不得绕过认证、所有权或 session FIFO。
 
 ## TCP 分帧与消息
 
