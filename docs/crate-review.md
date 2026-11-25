@@ -2,7 +2,7 @@
 
 本表覆盖当前 workspace 的全部 14 个框架 crate；demo 不属于框架 crate。状态以使用者的明确确认为准：审查、修复、测试通过或提交本身不自动等于确认。确认只适用于记录的范围和当时实现，不代表不存在缺陷；后续重大变更须重新评估受影响部分。
 
-核对日期：2026-11-23；代码基线 `0d32691`。
+核对日期：2026-11-25；代码基线 `c28675d`。
 
 ## 已确认
 
@@ -19,12 +19,7 @@
 | [tok-message](../crates/tok-message/src/lib.rs) | 2026-11-23 | 已确认消息模型、本地注册与分发、可替换正文编解码、Tower 处理链和普通业务 gRPC 适配的设计；当前无需仅为其他潜在传输协议拆分 crate。本次为静态审查，未重新运行测试；同步编解码不能被执行超时抢占，分发入口就绪不代表目标处理器已就绪。该确认不包含独立 tok-protobuf 的整体审查。 |
 | [tok-protobuf](../crates/tok-protobuf/src/lib.rs) | 2026-11-23 | 已确认 prost 正文 codec、可选依赖及 `events`、`message`、`nats`、`session` 便捷适配的设计。`0d32691` 修正通用事件错误表述；基础 codec 和各 feature 独立构建、全 feature 测试及真实 JetStream 持久发布组合测试通过，不代表覆盖所有故障场景。 |
 | [tok-infra](../crates/tok-infra/src/lib.rs) | 2026-11-23 | 已确认服务发现、路由、请求锁和 session 所有权实现的职责、模块与可选依赖；已修复发现记录及所有权租期边界。各 feature 独立检查、内存及真实 Redis 专项、门面与网关测试通过；不代表已覆盖所有并发、后端故障和 Redis 故障切换场景。 |
-
-## 已审查或讨论，待最终确认
-
-| Crate | 现状与后续审查范围 |
-| --- | --- |
-| [tok-session](../crates/tok-session/src/lib.rs) | 原 tok-player 曾审查模块、命名、导出及错误并修复；使用者明确说明尚未最终确认。更名及 logic RPC、事件和 codec 迁移后的整体边界仍需审查。 |
+| [tok-session](../crates/tok-session/src/lib.rs) | 2026-11-25 | 已确认逻辑会话契约、所有权与凭证边界、logic RPC、事件和 timer 处理链及 codec 适配；内部 RPC 调用者可信性依赖部署和认证组件，转发事件正文上限为 1 MiB。本次相关 crate 测试及文档测试通过；真实 NATS 专项在上一轮修复后通过，本轮未重新运行。 |
 
 ## 当前未独立确认
 
