@@ -2,7 +2,7 @@
 use super::{channel, handle::SessionHandle, state::SessionState, timer};
 use crate::{
     ErrorCode, Result,
-    logic::{Config, Executor, Reply},
+    logic::{Config, Pipeline, Reply},
 };
 use std::{
     future::Future,
@@ -57,7 +57,7 @@ pub(super) fn task(
     mut job_receiver: mpsc::Receiver<Job>,
     config: Arc<Config>,
     ownership_store: Arc<dyn OwnershipStore>,
-    executor: Arc<dyn Executor>,
+    executor: Arc<Pipeline>,
 ) -> SessionTask {
     let activity = session_state
         .manager
@@ -139,7 +139,7 @@ pub(super) fn task(
                                 let success = match result {
                                     Ok(Ok(reply)) => {
                                         let reply = reply.output;
-                                        let mut success = reply.response.as_ref().is_none_or(|response| response.error_code == 0);
+                                        let mut success = reply.error_code.is_none();
                                         if !success { tracing::error!(subject_id = %session_state.ownership.identity.subject_id, "主体 timer 返回业务错误，未自动重试"); }
                                         if let Some(update) = reply.timers && let Err(error) = timers.apply(update) {
                                             tracing::error!(subject_id = %session_state.ownership.identity.subject_id, code = ?error.code, "计时更新无效，关闭会话");
@@ -288,7 +288,7 @@ pub(super) fn execution_error(
 }
 async fn execute_request(
     state: &Arc<SessionState>,
-    executor: &dyn Executor,
+    executor: &Pipeline,
     scope: &Request<()>,
     message: LogicalMessage,
     span: tracing::Span,
@@ -318,7 +318,7 @@ async fn execute_request(
 }
 async fn execute_event(
     state: &Arc<SessionState>,
-    executor: &dyn Executor,
+    executor: &Pipeline,
     request_id: u64,
     mut request: Request<()>,
     event: Arc<tok_events::Message>,
@@ -340,12 +340,12 @@ async fn execute_event(
 }
 async fn execute_timer(
     state: &Arc<SessionState>,
-    executor: &dyn Executor,
+    executor: &Pipeline,
     request_id: u64,
     spec: tok_session::TimerSpec,
     trigger: tok_session::TimerTrigger,
     span: tracing::Span,
-) -> Result<Response<Reply>> {
+) -> Result<Response<crate::logic::TimerReply>> {
     let mut request = SessionHandle(Arc::clone(state))
         .execution_scope(format!("logic/timer/{}", spec.message_id))?;
     request.context = request.context.with_span(span);

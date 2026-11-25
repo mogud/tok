@@ -24,7 +24,7 @@ pub enum Action {
         /// 通知正文，不要求与原事件正文相同。
         body: Vec<u8>,
     },
-    /// 排入会话 FIFO，由注入的 Executor 处理。
+    /// 排入会话 FIFO，由注入的业务处理链执行。
     Forward(Arc<Message>),
 }
 /// 服务端订阅者转换出的本地投递；不编码为 NATS 消息。

@@ -10,12 +10,221 @@ use tok_session::logic::rpc::{
     protocol::internal::v1 as proto,
     tonic::{self, Request, Response, Status},
 };
+use tower::ServiceExt;
+
+/// 网关交接操作；状态机决定操作顺序及补偿，不由传输实现重试。
+#[derive(Clone, Copy)]
+pub enum HandoffOperation {
+    /// 冻结并准备源会话。
+    Prepare,
+    /// 提交所有权转移。
+    Commit,
+    /// 取消未提交的准备。
+    Cancel,
+    /// 完成交接并释放源端状态。
+    Complete,
+}
+/// 单次交接调用及其目标，由接入组件创建。
+pub struct HandoffCall {
+    /// 源网关服务地址。
+    pub target: tok_core::ServiceDescriptor,
+    /// 此调用的协议正文。
+    pub request: proto::HandoffRequest,
+    /// 交接状态机选择的操作。
+    pub operation: HandoffOperation,
+    /// 编解码消息大小上限。
+    pub max_message_bytes: usize,
+}
+/// 可组合的跨网关交接出站处理链。
+#[derive(Clone)]
+pub struct HandoffService {
+    inner: tower::util::BoxCloneSyncService<
+        tok_execution::Request<HandoffCall>,
+        tok_execution::Response<proto::HandoffResponse>,
+        Status,
+    >,
+}
+impl HandoffService {
+    /// 安装自定义交接传输或完整 Tower 链。
+    pub fn new<S>(service: S) -> Self
+    where
+        S: tower::Service<
+                tok_execution::Request<HandoffCall>,
+                Response = tok_execution::Response<proto::HandoffResponse>,
+                Error = Status,
+            > + Clone
+            + Send
+            + Sync
+            + 'static,
+        S::Future: Send + 'static,
+    {
+        Self {
+            inner: tower::util::BoxCloneSyncService::new(service),
+        }
+    }
+    /// 使用共享 gRPC 客户端创建默认交接传输。
+    pub fn grpc(client: Arc<tok_grpc::Client>) -> Self {
+        Self::new(tower::service_fn(
+            move |request: tok_execution::Request<HandoffCall>| {
+                let client = Arc::clone(&client);
+                async move {
+                    let (context, call, extensions) = request.into_parts();
+                    client
+                        .execute(
+                            &call.target,
+                            tok_execution::Request::from_parts(
+                                context,
+                                tonic::Request::new(call.request),
+                                extensions,
+                            ),
+                            move |channel, request| async move {
+                                let mut client =
+                                    proto::gateway_rpc_client::GatewayRpcClient::new(channel)
+                                        .max_decoding_message_size(call.max_message_bytes)
+                                        .max_encoding_message_size(call.max_message_bytes);
+                                match call.operation {
+                                    HandoffOperation::Prepare => {
+                                        client.prepare_handoff(request).await
+                                    }
+                                    HandoffOperation::Commit => {
+                                        client.commit_handoff(request).await
+                                    }
+                                    HandoffOperation::Cancel => {
+                                        client.cancel_handoff(request).await
+                                    }
+                                    HandoffOperation::Complete => {
+                                        client.complete_handoff(request).await
+                                    }
+                                }
+                            },
+                        )
+                        .await
+                }
+            },
+        ))
+    }
+    pub(crate) async fn call(
+        &self,
+        request: tok_execution::Request<HandoffCall>,
+    ) -> std::result::Result<tok_execution::Response<proto::HandoffResponse>, Status> {
+        use tower::Layer as _;
+        tok_execution::Layer
+            .layer(self.inner.clone())
+            .oneshot(request)
+            .await
+            .map_err(|error| match error {
+                tok_execution::Error::Inner(error) => error,
+                tok_execution::Error::Stopped(tok_execution::StopReason::Cancelled) => {
+                    Status::cancelled("交接调用已取消")
+                }
+                tok_execution::Error::Stopped(tok_execution::StopReason::DeadlineExceeded) => {
+                    Status::deadline_exceeded("交接调用预算已耗尽")
+                }
+            })
+    }
+}
+
+impl tower::Service<tok_execution::Request<HandoffCall>> for HandoffService {
+    type Response = tok_execution::Response<proto::HandoffResponse>;
+    type Error = Status;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<Self::Response, Status>> + Send>,
+    >;
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Status>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn call(&mut self, request: tok_execution::Request<HandoffCall>) -> Self::Future {
+        let service = self.clone();
+        Box::pin(async move { HandoffService::call(&service, request).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    #[derive(Clone)]
+    struct NeverReady(Arc<AtomicUsize>);
+    impl tower::Service<tok_execution::Request<HandoffCall>> for NeverReady {
+        type Response = tok_execution::Response<proto::HandoffResponse>;
+        type Error = Status;
+        type Future = std::future::Ready<std::result::Result<Self::Response, Status>>;
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::result::Result<(), Status>> {
+            std::task::Poll::Pending
+        }
+        fn call(&mut self, _: tok_execution::Request<HandoffCall>) -> Self::Future {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Err(Status::internal("unexpected call")))
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_handoff_readiness_is_bounded_by_context() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = HandoffService::new(NeverReady(Arc::clone(&calls)));
+        let context = tok_execution::Context::new(
+            tok_core::Identity {
+                node_id: "source".into(),
+                service_name: "gateway".into(),
+            },
+            "gateway/handoff",
+            Duration::from_millis(5),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+        let input = HandoffCall {
+            target: tok_core::ServiceDescriptor {
+                node_id: "target".into(),
+                service_name: "gateway-rpc".into(),
+                protocol: "grpc".into(),
+                address: "127.0.0.1:1".parse().unwrap(),
+            },
+            request: proto::HandoffRequest::default(),
+            operation: HandoffOperation::Prepare,
+            max_message_bytes: 1024,
+        };
+        let error = service
+            .call(tok_execution::Request::new(context, input))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// 网关内部 RPC 服务，复用按网关服务名登记的会话管理器；当前提供会话交接方法。
+type HandoffHandler = tower::util::BoxCloneSyncService<
+    tok_execution::Request<HandoffInput>,
+    tok_execution::Response<proto::HandoffResponse>,
+    Status,
+>;
+
+/// 已选定本地管理器的内部交接调用，供受信任的 Tower 中间件使用。
+pub struct HandoffInput {
+    /// 目标网关的逻辑会话管理器。
+    pub manager: SessionManager,
+    /// 经协议适配后的交接正文。
+    pub request: proto::HandoffRequest,
+    /// 来源端要求的操作。
+    pub operation: HandoffOperation,
+}
 
 /// 网关内部 RPC 服务，复用按网关服务名登记的会话管理器；当前提供会话交接方法。
 #[derive(Clone)]
 pub struct GatewayRpcService {
     logic_managers: Arc<Mutex<BTreeMap<String, SessionManager>>>,
     max_handoff_bytes: usize,
+    handler: HandoffHandler,
 }
 impl GatewayRpcService {
     /// 设置单次快照上限；RPC 额外预留有界信封空间。
@@ -26,7 +235,55 @@ impl GatewayRpcService {
         Ok(Self {
             logic_managers: Arc::new(Mutex::new(BTreeMap::new())),
             max_handoff_bytes,
+            handler: HandoffHandler::new(tower::service_fn(
+                |request: tok_execution::Request<HandoffInput>| async move {
+                    let (context, input, extensions) = request.into_parts();
+                    let request =
+                        tok_execution::Request::from_parts(context, input.request, extensions);
+                    match input.operation {
+                        HandoffOperation::Prepare => input.manager.prepare_handoff(request).await,
+                        HandoffOperation::Commit => {
+                            input
+                                .manager
+                                .finish_handoff(request.input, HandoffAction::Commit)
+                                .await
+                        }
+                        HandoffOperation::Cancel => {
+                            input
+                                .manager
+                                .finish_handoff(request.input, HandoffAction::Cancel)
+                                .await
+                        }
+                        HandoffOperation::Complete => {
+                            input
+                                .manager
+                                .finish_handoff(request.input, HandoffAction::Complete)
+                                .await
+                        }
+                    }
+                    .map(tok_execution::Response::new)
+                    .map_err(handoff_status)
+                },
+            )),
         })
+    }
+    /// 为受信任的入站交接处理安装 Tower 中间件。
+    pub fn with_handoff_layer<L>(mut self, layer: L) -> Self
+    where
+        L: tower::Layer<HandoffHandler>,
+        L::Service: tower::Service<
+                tok_execution::Request<HandoffInput>,
+                Response = tok_execution::Response<proto::HandoffResponse>,
+                Error = Status,
+            > + Clone
+            + Send
+            + Sync
+            + 'static,
+        <L::Service as tower::Service<tok_execution::Request<HandoffInput>>>::Future:
+            Send + 'static,
+    {
+        self.handler = HandoffHandler::new(layer.layer(self.handler));
+        self
     }
     /// 在网关启动前登记玩家会话管理器，按网关服务名分发，重复名称拒绝。
     pub fn register_logic(&self, manager: SessionManager) -> Result<()> {
@@ -91,22 +348,20 @@ impl GatewayRpcService {
                 .budget_ms
                 .min(request.context.remaining().as_millis() as u64);
         }
+        let operation = match action {
+            None => HandoffOperation::Prepare,
+            Some(HandoffAction::Commit) => HandoffOperation::Commit,
+            Some(HandoffAction::Cancel) => HandoffOperation::Cancel,
+            Some(HandoffAction::Complete) => HandoffOperation::Complete,
+        };
         server
             .execute(
-                request.map(|()| input),
-                tower::service_fn(
-                    move |request: tok_execution::Request<proto::HandoffRequest>| {
-                        let manager = manager.clone();
-                        async move {
-                            match action {
-                                None => manager.prepare_handoff(request).await,
-                                Some(action) => manager.finish_handoff(request.input, action).await,
-                            }
-                            .map(tok_execution::Response::new)
-                            .map_err(handoff_status)
-                        }
-                    },
-                ),
+                request.map(|()| HandoffInput {
+                    manager,
+                    request: input,
+                    operation,
+                }),
+                self.handler.clone(),
             )
             .await
             .map(|response| Response::new(response.output))

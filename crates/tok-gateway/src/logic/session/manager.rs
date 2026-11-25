@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     ErrorCode, Result,
-    logic::{Config, Executor, resume_token::SignedResumeTokens},
+    logic::{Config, Pipeline},
 };
 use std::{
     collections::BTreeMap,
@@ -42,6 +42,9 @@ struct Registry {
 type TopicPolicy = dyn Fn(tok_execution::Request<tok_session::SessionIdentity>) -> Result<Vec<String>>
     + Send
     + Sync;
+pub(super) type HandoffSelector = dyn Fn(&[tok_core::ServiceDescriptor], &SessionOwner) -> Option<tok_core::ServiceDescriptor>
+    + Send
+    + Sync;
 
 /// 有界的主体会话目录，由 Ingress 构造并通过 sessions 获取。
 ///
@@ -59,6 +62,8 @@ pub(super) struct ManagerState {
     pub(super) activities: Arc<super::state::Activities>,
     pub(super) handoffs: Arc<handoff::Handoffs>,
     pub(super) gateway_directory: Option<Arc<dyn tok_core::ServiceDirectory>>,
+    pub(super) handoff_service: Option<crate::rpc::HandoffService>,
+    pub(super) handoff_selector: Option<Arc<HandoffSelector>>,
     registry: Arc<Registry>,
     pub(super) subscriptions: Arc<subscriptions::Index>,
     pub(super) config: Arc<Config>,
@@ -77,7 +82,8 @@ impl SessionManager {
         config: Arc<Config>,
         owner: SessionOwner,
         ownership_store: Arc<dyn OwnershipStore>,
-        executor: Arc<dyn Executor>,
+        pipeline: Pipeline,
+        resume_token_codec: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
         gateway: crate::Handle,
         shutdown: CancellationToken,
     ) -> Result<Self> {
@@ -89,9 +95,9 @@ impl SessionManager {
                 activities: Arc::default(),
                 handoffs: Arc::new(handoff::Handoffs::new(config.max_handoffs)),
                 gateway_directory: None,
-                resume_token_codec: Arc::new(
-                    SignedResumeTokens::ephemeral().map_err(|_| ErrorCode::Internal)?,
-                ),
+                handoff_service: None,
+                handoff_selector: None,
+                resume_token_codec,
                 subscriptions: Arc::new(subscriptions::Index::default()),
                 registry: Arc::new(Registry {
                     slots: Mutex::new(BTreeMap::new()),
@@ -104,7 +110,7 @@ impl SessionManager {
                 config,
                 owner,
                 ownership_store,
-                pipeline: Arc::new(crate::logic::Pipeline::new(executor)),
+                pipeline: Arc::new(pipeline),
                 extensions: gateway.extensions().clone(),
                 tasks: gateway.tasks(),
                 gateway,
@@ -174,6 +180,20 @@ impl SessionManager {
         directory: Arc<dyn tok_core::ServiceDirectory>,
     ) -> Self {
         Arc::make_mut(&mut self.inner).gateway_directory = Some(directory);
+        self
+    }
+    pub(in crate::logic) fn with_handoff_service(
+        mut self,
+        service: crate::rpc::HandoffService,
+    ) -> Self {
+        Arc::make_mut(&mut self.inner).handoff_service = Some(service);
+        self
+    }
+    pub(in crate::logic) fn with_handoff_selector(
+        mut self,
+        selector: Arc<HandoffSelector>,
+    ) -> Self {
+        Arc::make_mut(&mut self.inner).handoff_selector = Some(selector);
         self
     }
 
@@ -653,7 +673,7 @@ impl SessionManager {
             receiver,
             Arc::clone(&self.inner.config),
             Arc::clone(&self.inner.ownership_store),
-            Arc::clone(&self.inner.pipeline) as Arc<dyn Executor>,
+            Arc::clone(&self.inner.pipeline),
         );
         let task = Box::pin(async move {
             task.await;

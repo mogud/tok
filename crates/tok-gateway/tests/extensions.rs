@@ -1,5 +1,8 @@
 //! 完整接入路径验证能力、异步中间件、生命周期及下行补发边界。
 mod codec;
+#[path = "support/executor.rs"]
+mod executor_support;
+use executor_support::Executor;
 #[path = "support/topics.rs"]
 mod topic_support;
 use std::{
@@ -19,8 +22,8 @@ use tok_gateway::{
     ErrorCode, Gateway, GatewayError, Result,
     codec::{FrameCodec, VERSION},
     logic::{
-        self, Config, EventInput, Executor, Ingress, Reply, RequestInput, SessionHandle,
-        SessionManager, TimerInput,
+        self, Config, EventInput, Ingress, Reply, RequestInput, SessionHandle, SessionManager,
+        TimerInput,
         session::{
             Phase as SessionPhase,
             extension::{self, Change},
@@ -125,7 +128,7 @@ impl extension::Factory for StateFactory {
     }
 }
 struct Auth;
-impl logic::Authenticator for Auth {
+impl Auth {
     fn authenticate(&self, credential: String) -> logic::AuthenticationTask<'_> {
         Box::pin(async move {
             Ok(logic::AuthenticatedIdentity {
@@ -154,6 +157,30 @@ impl Executor for Execution {
                     message_id: request.input.message.message_id,
                 })
             );
+            if request.input.message.message_id == 77 {
+                let (context, input, extensions) = request.into_parts();
+                let public = tower::service_fn(|request: Request<Vec<u8>>| async move {
+                    assert_eq!(
+                        request.extensions().get::<ScopeMark>().map(|mark| mark.0),
+                        Some(37)
+                    );
+                    Ok::<_, GatewayError>(tok_execution::Response::new(request.input))
+                });
+                let response = public
+                    .oneshot(Request::from_parts(context, input.message.body, extensions))
+                    .await?;
+                return Ok(response.map(|body| Reply {
+                    response: Some(LogicalMessage {
+                        kind: MessageKind::Response,
+                        message_id: 177,
+                        request_id: input.message.request_id,
+                        server_seq: None,
+                        error_code: 0,
+                        body,
+                    }),
+                    timers: None,
+                }));
+            }
             request
                 .extensions()
                 .get::<SessionData>()
@@ -220,6 +247,22 @@ impl Executor for Execution {
             }))
         })
     }
+}
+
+#[tokio::test]
+async fn custom_service_routes_public_and_logic_requests_in_one_session() {
+    let fixture = Fixture::new(None).await;
+    let mut client = fixture.connect().await;
+    client.login().await;
+    client.request(2, 77).await;
+    assert!(
+        matches!(client.read().await, Content::Response(response) if response.message_id == 177 && response.request_id == 2)
+    );
+    client.request(3, 1).await;
+    assert!(
+        matches!(client.read().await, Content::Response(response) if response.message_id == 100 && response.request_id == 3)
+    );
+    fixture.stop().await;
 }
 struct Gate {
     stage: &'static str,
@@ -414,12 +457,12 @@ impl Fixture {
                     ..Default::default()
                 };
                 let ownership = Arc::new(MemoryOwnership::new(config.max_sessions)?);
-                let executor: Arc<dyn Executor> = Arc::new(Execution(Arc::clone(&counts)));
+                let executor = Arc::new(Execution(Arc::clone(&counts)));
                 let audit = Audit {
                     counts: Arc::clone(&counts),
                     gate,
                 };
-                let pipeline = logic::Pipeline::new(Arc::clone(&executor))
+                let pipeline = executor_support::pipeline(executor)
                     .with_admission_layer(audit.clone())
                     .with_request_layer(audit.clone())
                     .with_event_layer(audit.clone())
@@ -436,12 +479,19 @@ impl Fixture {
                             node_id: "test".into(),
                             service_name: "gateway".into(),
                         },
-                        Arc::new(Auth),
+                        tok_gateway::logic::auth::Service::new(tower::service_fn(
+                            |request: Request<String>| async move {
+                                assert_eq!(request.context.service().service_name, "gateway");
+                                assert!(request.extensions().get::<ManagerData>().is_some());
+                                Auth.authenticate(request.input)
+                                    .await
+                                    .map(tok_execution::Response::new)
+                            },
+                        )),
                         Arc::<MemoryOwnership>::clone(&ownership),
-                        executor,
+                        pipeline,
                     )?
                     .with_extensions(capabilities)
-                    .with_pipeline(pipeline)
                     .with_session_extension(Arc::new(StateFactory {
                         counts,
                         initialize_failure,

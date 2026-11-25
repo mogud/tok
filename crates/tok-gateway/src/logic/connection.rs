@@ -6,7 +6,7 @@ use crate::{
     ErrorCode, GatewayError, Result,
     codec::{FrameCodec, VERSION},
     logic::{
-        AuthenticatedIdentity, Authenticator, Config, SessionManager,
+        AuthenticatedIdentity, Config, SessionManager,
         session::channel::{self, Outbound, OutboundSender},
     },
     protocol::{self, Frame, frame::Content},
@@ -44,7 +44,7 @@ pub(super) async fn serve_connection(
     stream: TcpStream,
     config: Arc<Config>,
     codec: FrameCodec,
-    authenticator: Arc<dyn Authenticator>,
+    authenticator: super::auth::Service,
     sessions: SessionManager,
     shutdown: CancellationToken,
 ) -> Result<()> {
@@ -147,7 +147,7 @@ async fn handle_frames(
     reader: &mut tokio::net::tcp::OwnedReadHalf,
     config: &Config,
     codec: &FrameCodec,
-    authenticator: Arc<dyn Authenticator>,
+    authenticator: super::auth::Service,
     sessions: SessionManager,
     sender: OutboundSender,
     binding: Arc<ConnectionGuard>,
@@ -213,16 +213,19 @@ async fn handle_frames(
                             )
                         })
                 } else {
-                    match tokio::time::timeout(
+                    let context = tok_execution::Context::new(
+                        sessions.gateway().identity().clone(),
+                        "gateway/authenticate",
                         Duration::from_millis(config.auth_timeout_ms),
-                        authenticator.authenticate(login.credential),
+                        sessions.gateway().cancellation().child_token(),
                     )
-                    .await
-                    {
-                        Ok(result) => result,
-                        Err(_) => Err(ErrorCode::Timeout.into()),
-                    }
-                    .map(|logic| (logic, None))
+                    .map_err(|_| ErrorCode::Internal)?;
+                    let request = tok_execution::Request::new(context, login.credential)
+                        .with_extensions(sessions.extensions());
+                    authenticator
+                        .authenticate(request)
+                        .await
+                        .map(|response| (response.output, None))
                 };
                 let opened = match authenticated {
                     Ok((logic, previous))

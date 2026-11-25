@@ -22,21 +22,6 @@ struct State {
 struct Added {
     amount: u64,
 }
-struct ReadOnly;
-impl logic::Executor for ReadOnly {
-    fn execute_request(
-        &self,
-        input: tok::execution::Request<tok::gateway::logic::RequestInput>,
-    ) -> logic::Task<'_> {
-        let tok::gateway::logic::RequestInput {
-            identity: _identity,
-            message: _request,
-        } = input.input;
-        Box::pin(std::future::ready(Err(
-            tok::gateway::ErrorCode::Unavailable.into(),
-        )))
-    }
-}
 fn context(service: &str, operation: &str) -> Result<Context, tok::execution::ContextError> {
     Context::new(
         Identity {
@@ -100,9 +85,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 node_id: "local".into(),
                 service_name: "gateway".into(),
             },
-            Arc::new(demo_game::gateway::DemoAuthenticator),
+            demo_game::gateway::demo_authentication(),
             Arc::new(MemoryOwnership::new(32).map_err(|_| tok::gateway::ErrorCode::Internal)?),
-            Arc::new(ReadOnly),
+            logic::Pipeline::from_service(service_fn(|_: Request<logic::Input>| async {
+                Err::<Response<logic::Output>, _>(tok::gateway::ErrorCode::Unavailable.into())
+            })),
         )
     })?;
     let mut gateway_request = Request::new(context("gateway", "gateway.sessions")?, ());

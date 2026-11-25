@@ -72,20 +72,6 @@ pub struct TimerInput {
     /// 本次预定和实际触发时刻。
     pub trigger: TimerTrigger,
 }
-/// 只在 session FIFO 和所有权检查之后执行的业务扩展点，使用共同执行上下文。
-pub trait Executor: Send + Sync {
-    /// 执行服务器事件；默认拒绝，不自动向客户端回应。
-    fn execute_event(&self, _request: tok_execution::Request<EventInput>) -> EventTask<'_> {
-        Box::pin(async { Err(ErrorCode::UnknownMessage.into()) })
-    }
-    /// 执行已准入的客户端业务请求。
-    fn execute_request(&self, request: tok_execution::Request<RequestInput>) -> Task<'_>;
-    /// 执行内部 timer；默认拒绝未支持的来源。
-    fn execute_timer(&self, _request: tok_execution::Request<TimerInput>) -> Task<'_> {
-        Box::pin(async { Err(ErrorCode::UnknownMessage.into()) })
-    }
-}
-
 /// 用户可替换的 RPC 系统错误到客户端错误码映射。
 pub trait RpcErrorMapper: Send + Sync {
     /// 返回有限客户端错误码，不将原始 Status 文本发送给客户端。
@@ -110,14 +96,66 @@ impl RpcErrorMapper for DefaultRpcErrorMapper {
 }
 
 /// 以可信主体 ID 路由到 logic 的内部 RPC 执行器。
-pub struct RpcExecutor {
+#[derive(Clone)]
+pub struct RpcService {
     service_name: String,
     router: Arc<dyn ServiceRouter>,
     client: Client,
     mapper: Arc<dyn RpcErrorMapper>,
 }
 
-impl RpcExecutor {
+impl tower::Service<tok_execution::Request<super::Input>> for RpcService {
+    type Response = Response<super::Output>;
+    type Error = crate::GatewayError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: tok_execution::Request<super::Input>) -> Self::Future {
+        let executor = self.clone();
+        Box::pin(async move {
+            let (context, input, extensions) = request.into_parts();
+            match input {
+                super::Input::Request(input) => executor
+                    .execute_request(tok_execution::Request::from_parts(
+                        context, input, extensions,
+                    ))
+                    .await
+                    .map(|response| response.map(super::Output::Request)),
+                super::Input::Event(input) => executor
+                    .execute_event(tok_execution::Request::from_parts(
+                        context, input, extensions,
+                    ))
+                    .await
+                    .map(|response| response.map(super::Output::Event)),
+                super::Input::Timer(input) => executor
+                    .execute_timer(tok_execution::Request::from_parts(
+                        context, input, extensions,
+                    ))
+                    .await
+                    .and_then(|response| {
+                        response.try_map(|reply| {
+                            let error_code = match reply.response {
+                                None => None,
+                                Some(response) => Some(
+                                    std::num::NonZeroU32::new(response.error_code)
+                                        .ok_or(ErrorCode::Internal)?,
+                                ),
+                            };
+                            Ok(super::Output::Timer(super::TimerReply {
+                                timers: reply.timers,
+                                error_code,
+                            }))
+                        })
+                    }),
+            }
+        })
+    }
+}
+
+impl RpcService {
     /// 创建 logic RPC 执行器，路由器与主体协议客户端由组装层注入。
     pub fn new(
         service_name: impl Into<String>,
@@ -142,7 +180,7 @@ impl RpcExecutor {
     }
 }
 
-impl Executor for RpcExecutor {
+impl RpcService {
     fn execute_event(&self, request: tok_execution::Request<EventInput>) -> EventTask<'_> {
         let (execution, input, extensions) = request.into_parts();
         let EventInput {
@@ -219,7 +257,7 @@ impl Executor for RpcExecutor {
         )
     }
 }
-impl RpcExecutor {
+impl RpcService {
     fn call(
         &self,
         execution: tok_execution::Context,

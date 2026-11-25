@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     ErrorCode,
-    logic::{Config, Executor, Reply, Task},
+    logic::{Config, Reply, Task, test_executor::Executor},
 };
 use std::{
     collections::BTreeMap,
@@ -180,7 +180,9 @@ impl Fixture {
             receiver,
             Arc::new(Config::default()),
             Arc::<MemoryOwnership>::clone(&ownership),
-            Arc::<TestExecutor>::clone(&executor),
+            Arc::new(crate::logic::test_executor::pipeline(
+                Arc::<TestExecutor>::clone(&executor),
+            )),
         ));
         Self {
             handle: SessionHandle(active),

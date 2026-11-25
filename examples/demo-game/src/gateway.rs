@@ -12,21 +12,23 @@ use tok::{
     session::ownership::Store as OwnershipStore,
 };
 
-/// 仅供本地开发的 demo:<正整数 ID> 凭证，不是 SDK 或生产认证方案。
-pub struct DemoAuthenticator;
-impl logic::Authenticator for DemoAuthenticator {
-    fn authenticate(&self, credential: String) -> logic::AuthenticationTask<'_> {
-        Box::pin(async move {
-            let subject_id = credential
+/// 仅供本地开发的 demo:<正整数 ID> 凭证，不是生产认证方案。
+pub fn demo_authentication() -> logic::auth::Service {
+    logic::auth::Service::new(tok::session::logic::rpc::tower::service_fn(
+        |request: tok::execution::Request<String>| async move {
+            let subject_id = request
+                .input
                 .strip_prefix("demo:")
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|value| *value > 0)
                 .ok_or(ErrorCode::AuthenticationFailed)?;
-            Ok(logic::AuthenticatedIdentity {
-                subject_id: subject_id.to_string(),
-            })
-        })
-    }
+            Ok(tok::execution::Response::new(
+                logic::AuthenticatedIdentity {
+                    subject_id: subject_id.to_string(),
+                },
+            ))
+        },
+    ))
 }
 
 /// 初始化 TCP 监听并组装统一 Gateway 与 logic::Ingress。
@@ -88,40 +90,40 @@ impl Factory for PlayerIngressFactory {
                 Duration::from_millis(config.rpc_timeout_ms),
                 64,
             )?);
-            let executor = Arc::new(logic::RpcExecutor::new(
+            let executor = logic::RpcService::new(
                 "player",
                 Arc::new(RendezvousRouter::new(Arc::clone(&binding.directory))),
                 tok::session::logic::rpc::Client::new(clients),
-            )?);
-            let pipeline = logic::Pipeline::new(Arc::<logic::RpcExecutor>::clone(&executor))
+            )?;
+            let pipeline = logic::Pipeline::from_service(executor)
                 .with_admission_layer(middleware::Observe)
                 .with_request_layer(middleware::Observe)
                 .with_event_layer(middleware::Observe)
                 .with_timer_layer(middleware::Observe)
                 .with_downlink_layer(middleware::Observe);
+            let tokens: Arc<dyn tok::session::credentials::ResumeTokenCodec> = match tokens {
+                Some(tokens) => tokens,
+                None => Arc::new(logic::resume_token::SignedResumeTokens::ephemeral()?),
+            };
             let limits = config.gateway_limits();
             let bus = match events {
                 Some(events) => Some(tok::nats::Bus::connect(events).await?),
                 None => None,
             };
             let gateway = Gateway::new_in(limits, &init, |gateway_context| {
-                let ingress = logic::Ingress::new(
+                let ingress = logic::Ingress::new_with_components(
                     gateway_context,
                     config.clone(),
                     SessionOwner {
                         node_id: binding.service.node_id,
                         service_name: binding.service.service_name,
                     },
-                    Arc::new(DemoAuthenticator),
+                    demo_authentication(),
                     ownership,
-                    executor,
+                    pipeline,
+                    tokens,
                 )?
-                .with_pipeline(pipeline)
                 .with_session_extension(Arc::new(middleware::SessionStatistics))?;
-                let ingress = match tokens {
-                    Some(tokens) => ingress.with_resume_token_codec(tokens),
-                    None => ingress,
-                };
                 let ingress = match gateway_rpc {
                     Some(service) => ingress.with_gateway_rpc(binding.directory, &service),
                     None => ingress,
@@ -171,8 +173,9 @@ impl Factory for PlayerIngressFactory {
                 }
                 Ok(ingress)
             })?;
+            let gateway = tok::application::gateway_task(gateway, listener, &init.service);
             Ok(Box::pin(async move {
-                let result = gateway.serve(listener, init.service.cancellation()).await;
+                let result = gateway.await;
                 if let Some(bus) = bus {
                     bus.close().await?;
                 }

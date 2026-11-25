@@ -29,6 +29,25 @@ pub struct Binding {
     pub directory: Arc<dyn ServiceDirectory>,
 }
 
+/// 将已组装的网关与传输接入服务主任务，沿用所属服务的退出信号。
+///
+/// 初始化工厂仍负责创建业务处理链、监听及依赖；返回任务受同一服务生命周期监督。
+pub fn gateway_task<I, T>(
+    gateway: tok_gateway::Gateway<I>,
+    transport: T,
+    service: &Handle,
+) -> lifecycle::task::Task
+where
+    I: tok_gateway::GatewayIngress,
+    T: tok_gateway::transport::GatewayTransport<Connection = I::Connection> + 'static,
+{
+    let cancellation = service.cancellation();
+    Box::pin(async move {
+        gateway.serve(transport, cancellation).await?;
+        Ok(())
+    })
+}
+
 /// 服务与端点启动、运行监督及退出清理过程的错误。
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
