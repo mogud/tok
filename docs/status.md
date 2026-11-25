@@ -36,6 +36,8 @@ tok-infra 的内存发现、请求锁及路由默认可用；Redis 后端由 `re
 
 logic RPC 事件信封保留原始 traceparent / tracestate，调用自身追踪仍由 gRPC metadata 传播。事件表对每个处理者返回的 timer 更新立即进行结构校验，失败时不执行后续处理者；事件配置可调整处理者容量但不能替换必需校验器，timer 容量由 session 调度器校验，已发生的业务副作用不回滚。同一事件解码器只能通过便捷注册安装一次，追加处理者使用 `register_event_handler`。逻辑通知使用通用正文 codec，protobuf 便捷入口位于 `tok-protobuf::session`。
 
+gateway 目前通过 `Executor` 注入 logic 业务末端，再由 `Pipeline` 包装准入、请求、事件、timer 和下行 Tower 链；不能直接安装统一的 Tower 业务末端。默认 `RpcExecutor` 面向一个配置的 logic 服务；认证使用专用 trait，跨网关交接内部直接构造 gRPC 客户端。通用化目标及尚未实施的差异见[运行模型](service-runtime.md#网关处理链与组装校正)和[实施计划](implementation-plan.md#网关处理链与服务通信校正)。
+
 Redis 发现的 `max_nodes` 是快照读取上限而不是全局注册容量；超限使刷新失败。Redis 所有权的 epoch 和最新登录标记在租约失效后保留，以维持代次及重登校验，主体增长会带来持久键增长，需要部署侧规划回收策略；不能删除标记后仍接受旧凭证快速重登。
 
 Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。
