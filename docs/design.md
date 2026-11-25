@@ -65,7 +65,7 @@ flowchart TD
 
 Gateway 复用构建、上下文、Layer、任务监督和退出设施；监听、session 调度、恢复与交接保留各自状态机，不强制合并成一个循环。通用设施不能到处判断 logic/scene。tok-execution、tok-lifecycle、tok-events、tok-grpc 与 tok-message 的正常依赖均不包含 tok-session；logic RPC 适配依赖公共消息，tok-infra 提供会话所有权后端。普通业务与 logic 入口各有 CallContext。游戏自定义服务与内置 gateway 使用相同扩展契约。
 
-Application / Gateway 已复用同一 Factory 与生命周期，RPC、事件及网关业务入口使用共同 Request / Tower 协议。协议适配仍保留游戏协议 Handler、Executor 等不同输入与结果，不另建平行的执行或事件中间件系统；具体能力与未实现范围以实现状态为准。
+Application / Gateway 已复用同一 Factory 与生命周期，RPC、事件及网关业务入口使用共同 Request / Tower 协议。当前 gateway 仍以 Executor 适配末端处理，直接安装 Tower Service 的统一入口是待实施的校正；具体能力与未实现范围以实现状态为准。
 
 ## 公开 API 与内部模块
 
@@ -118,6 +118,8 @@ P6 已提供固定兴趣、会话动态兴趣和可信身份策略（如区服�
 Core NATS 即时发布成功只表示客户端接受，不代表 broker 接收或业务处理；允许消息在离线、过载及冻结窗口丢失。Persistent 使用独立 subject 和预建 JetStream stream，发布成功表示 broker 确认存储；消费结果成功后确认，失败或确认不确定可能重投，业务负责幂等。持久消费不得把进入 session 内存队列当成业务完成。
 
 ## gateway、logic 与 scene 边界
+
+通用 gateway 负责传输接入、连接和任务容量、监督与退出；接入组件负责协议及自身会话状态机。组件的请求处理和服务通信通过可组合的 Tower Service / Layer 安装，内置转发只是可替换的默认实现。`tok` 使用与其他服务相同的工厂、生命周期与处理链装配方式，不再建立一套 gateway 专属业务处理协议。目标契约见[网关处理链校正](service-runtime.md#网关处理链与组装校正)，当前差异和实施范围见[专项计划](implementation-plan.md#网关处理链与服务通信校正)。
 
 logic 是 gateway 的具体接入组件：取得可信主体身份和所有权、维护逻辑 session、串行驱动 logic 业务服务。scene 是未来的场景接入扩展，用于面向场景服务的异步消息转发；具体 session 与通信通道的关系以未来设计为准，不要求复用 logic 的所有权或执行语义。scene 可以承载房间、地图等不同游戏概念，不限定实时性。
 
