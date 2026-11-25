@@ -546,7 +546,7 @@ let rpc = message::rpc::Service::new("local", "custom", adapter)?;
 # }
 ```
 
-业务中间件通过 register_service 安装，本地与 RPC 调用共用该链。普通业务 RPC 适配要求 u32 消息 ID，拒绝零请求消息 ID 和零回应消息 ID；message::Registry 在注册时校验请求/回应 ID 非零，RPC HandlerRegistry 复用该表，通用分发表和 protobuf 适配本身不施加该规则。
+业务中间件通过 register_service 安装，本地与 RPC 调用共用该链。普通业务 RPC 适配要求 u32 消息 ID，拒绝零请求消息 ID 和零回应消息 ID；message::Registry 在注册时校验请求/回应 ID 非零，logic RPC 的 HandlerRegistry 复用该表，通用分发表和正文 codec 本身不施加该规则。
 示例公会的 guild::handlers 返回 message::Registry 及消息注册错误，业务错误保留其自身类型；RPC 组装只负责提取目标、映射错误并安装请求锁。运行 `just dispatch-smoke` 验证直接本地调用，`just rpc-smoke client-smoke` 验证同一业务链在真实 RPC/TCP 中的使用。
 
 session::logic::rpc::HandlerRegistry 的普通请求表委托消息分发表；timer、事件及其玩家附加结果由玩家协议层组合。玩家通知已移至 session::notification；通用请求锁已迁入 execution::lock，RPC 仅保留协议策略与映射。通用锁返回 `execution::Error<execution::lock::Error<E>>`，原调用停止统一位于外层；锁自身获取、执行与释放上限属于内层具体错误。
@@ -1013,7 +1013,7 @@ namespace 最长 64 字节，只允许 ASCII 字母、数字、短横线和下�
 两者默认使用本机 Redis 6379，可用 `TOK_TEST_REDIS_URL` 覆盖；每次使用唯一 namespace，不清空数据库。
 这些测试需要显式运行，常规 `just verify` 不依赖 Redis；CI 增加独立 Linux Redis 集成任务。
 
-Redis 发现只解决服务定位。玩家状态仍在进程内存，session 所有权默认 Memory，可独立选择上述 Redis 实现；跨网关交接尚未实现。
+Redis 发现只解决服务定位。示例玩家状态仍在进程内存，session 所有权默认 Memory，可独立选择上述 Redis 实现；跨网关交接需要显式配置共享所有权、共用密钥与内部端点。
 生产发现继续按 Kubernetes 设计推进。
 
 ## 客户端 TCP 与玩家 session
@@ -1149,7 +1149,7 @@ resume_token_ttl_ms = 3600000
 重复登录使用新连接：先关闭旧入口，等待当前执行结束或达到执行期限，再条件释放所有权并建立新的 session_id 和 epoch。
 旧队列不再执行，外部网关持有的所有权直接拒绝。连接断开后默认保留 session 30 秒，期间继续 timer 与续租；到期收束在途执行并条件释放所有权。显式关闭、非法协议、所有权失效和网关退出仍终止 session。
 当前没有心跳，完整帧读取期限包含等待首字节的空闲时间，默认空闲 15 秒会断开。
-已支持 timer 更新、下行序号、ACK、有界缓存与同网关恢复；跨网关交接仍待后续实施。
+已支持 timer 更新、下行序号、ACK、有界缓存、同网关恢复与可选跨网关交接；交接要求共享所有权、共用密钥及内部端点。
 
 ### 下行序号、确认与缓存
 
@@ -1818,7 +1818,7 @@ fn pipeline(executor: Arc<dyn Executor>) -> Pipeline {
 | [`lifecycle`] | 公共工厂、任务监督和服务生命周期 |
 | [`infra`] | 服务目录、路由及协调后端 |
 | [`grpc`] | 内部 RPC 与 Tower 组装 |
-| [`gateway`] | 统一 Gateway 运行框架与已实现的 Player 接入；Scene 尚未实现 |
+| [`gateway`] | 统一 Gateway 运行框架与已实现的 logic 接入；Scene 尚未实现 |
 | [`events`] | 统一异步事件、本地状态借用、Core NATS 即时投递及网关广播/转发 |
 | [`observability`] | 日志、指标与追踪 |
 
