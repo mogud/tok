@@ -2,8 +2,11 @@
 use tok_core::BoxFuture;
 use tok_core::Identity as SessionOwner;
 use tok_grpc::Listener;
+#[path = "support/executor.rs"]
+mod executor_support;
 #[path = "support/topics.rs"]
 mod topic_support;
+use executor_support::Executor;
 
 use std::{
     sync::{
@@ -17,8 +20,7 @@ use tok_gateway::{
     Gateway,
     codec::{FrameCodec, VERSION},
     logic::{
-        AuthenticatedIdentity, AuthenticationTask, Authenticator, Config, Executor, Ingress, Reply,
-        SessionManager, Task,
+        AuthenticatedIdentity, AuthenticationTask, Config, Ingress, Reply, SessionManager, Task,
     },
     protocol::{self, Frame, frame::Content},
     rpc::GatewayRpcService,
@@ -34,6 +36,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 
 struct TransferFault {
     inner: Arc<MemoryOwnership>,
@@ -87,7 +90,7 @@ impl OwnershipStore for TransferFault {
 }
 
 struct Auth;
-impl Authenticator for Auth {
+impl Auth {
     fn authenticate(&self, subject_id: String) -> AuthenticationTask<'_> {
         Box::pin(async move { Ok(AuthenticatedIdentity { subject_id }) })
     }
@@ -257,7 +260,14 @@ impl Fixture {
         config: Config,
         options: FixtureOptions,
     ) -> Self {
-        let service = GatewayRpcService::new(config.max_handoff_bytes).unwrap();
+        let service = GatewayRpcService::new(config.max_handoff_bytes)
+            .unwrap()
+            .with_handoff_layer(tower::util::MapRequestLayer::new(
+                |request: tok_execution::Request<tok_gateway::rpc::HandoffInput>| {
+                    assert_eq!(request.context.service().service_name, "gateway");
+                    request
+                },
+            ));
         let gateway = Gateway::new(
             tok_core_identity(node),
             config.gateway_limits(),
@@ -270,13 +280,35 @@ impl Fixture {
                         node_id: node.into(),
                         service_name: "gateway".into(),
                     },
-                    Arc::new(Auth),
+                    tok_gateway::logic::auth::Service::new(tower::service_fn(
+                        |request: tok_execution::Request<String>| async move {
+                            Auth.authenticate(request.input)
+                                .await
+                                .map(tok_execution::Response::new)
+                        },
+                    )),
                     ownership,
-                    execution,
+                    executor_support::pipeline(execution),
                 )?
                 .with_resume_token_codec(tokens);
-                let ingress =
-                    ingress.with_gateway_rpc(Arc::<MemoryDirectory>::clone(&directory), &service);
+                let transport = tok_gateway::rpc::HandoffService::grpc(Arc::new(
+                    tok_grpc::Client::new(Duration::from_secs(2), 4).unwrap(),
+                ));
+                let wrapped = tok_gateway::rpc::HandoffService::new(tower::service_fn(
+                    move |request: tok_execution::Request<tok_gateway::rpc::HandoffCall>| {
+                        let transport = transport.clone();
+                        async move { transport.oneshot(request).await }
+                    },
+                ));
+                let ingress = ingress
+                    .with_gateway_rpc(Arc::<MemoryDirectory>::clone(&directory), &service)
+                    .with_handoff_service(wrapped)
+                    .with_handoff_selector(|candidates, owner| {
+                        candidates
+                            .iter()
+                            .find(|candidate| candidate.node_id == owner.node_id)
+                            .cloned()
+                    });
                 // 注册发生在完整组装之后，链式配置顺序不能让内部 RPC 看到旧工厂。
                 let ingress = match options.extension {
                     Some(extension) => ingress.with_session_extension(extension)?,

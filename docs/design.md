@@ -56,7 +56,6 @@ flowchart TD
     gateway[tok-gateway] --> execution
     gateway --> lifecycle
     gateway --> session
-    gateway --> message
     infra[tok-infra] --> core
     infra --> session
 ```
@@ -65,7 +64,7 @@ flowchart TD
 
 Gateway 复用构建、上下文、Layer、任务监督和退出设施；监听、session 调度、恢复与交接保留各自状态机，不强制合并成一个循环。通用设施不能到处判断 logic/scene。tok-execution、tok-lifecycle、tok-events、tok-grpc 与 tok-message 的正常依赖均不包含 tok-session；logic RPC 适配依赖公共消息，tok-infra 提供会话所有权后端。普通业务与 logic 入口各有 CallContext。游戏自定义服务与内置 gateway 使用相同扩展契约。
 
-Application / Gateway 已复用同一 Factory 与生命周期，RPC、事件及网关业务入口使用共同 Request / Tower 协议。当前 gateway 仍以 Executor 适配末端处理，直接安装 Tower Service 的统一入口是待实施的校正；具体能力与未实现范围以实现状态为准。
+Application / Gateway 已复用同一 Factory 与生命周期，RPC、事件及网关业务入口使用共同 Request / Tower 协议。gateway 通过直接安装 Tower Service 的统一入口处理业务与服务通信；具体能力与未实现范围以实现状态为准。
 
 ## 公开 API 与内部模块
 

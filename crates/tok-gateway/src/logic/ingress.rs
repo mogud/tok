@@ -3,7 +3,7 @@
 use crate::{
     ErrorCode, Gateway, GatewayIngress, GatewayTask, Result,
     codec::FrameCodec,
-    logic::{Authenticator, Config, Executor, SessionManager},
+    logic::{Config, SessionManager},
 };
 use std::{sync::Arc, time::Duration};
 use tok_core::Identity as SessionOwner;
@@ -19,12 +19,28 @@ pub const MAX_CREDENTIAL_BYTES: usize = 1024;
 pub struct Ingress {
     topic_interests: Option<tok_events::interest::Pool>,
     config: Arc<Config>,
-    authenticator: Arc<dyn Authenticator>,
+    authenticator: super::auth::Service,
     sessions: SessionManager,
     codec: FrameCodec,
     rpc: Option<crate::rpc::GatewayRpcService>,
 }
 impl Ingress {
+    /// 安装使用共同执行上下文的 Tower 认证链。
+    pub fn with_authentication_service<S>(mut self, service: S) -> Self
+    where
+        S: tower::Service<
+                tok_execution::Request<String>,
+                Response = tok_execution::Response<super::AuthenticatedIdentity>,
+                Error = crate::GatewayError,
+            > + Clone
+            + Send
+            + Sync
+            + 'static,
+        S::Future: Send + 'static,
+    {
+        self.authenticator = super::auth::Service::new(service);
+        self
+    }
     /// 根据已认证身份与本地能力计算初始主题，登录开放前通过同一异步成员入口完成。
     /// 回调必须短小且不阻塞；交接保留原主题，不重新应用新登录策略。
     pub fn with_topic_policy<F>(mut self, policy: F) -> Self
@@ -78,6 +94,26 @@ impl Ingress {
         self.rpc = Some(service.clone());
         self
     }
+    /// 注入交接出站 Tower 链，状态机仍控制调用顺序与期限。
+    pub fn with_handoff_service(mut self, service: crate::rpc::HandoffService) -> Self {
+        self.sessions = self.sessions.with_handoff_service(service);
+        self
+    }
+    /// 自定义从网关服务目录选择旧所有者的端点；选择结果仍须属于旧所有者节点。
+    /// 此回调同步执行，必须短小且不阻塞。
+    pub fn with_handoff_selector<F>(mut self, selector: F) -> Self
+    where
+        F: Fn(
+                &[tok_core::ServiceDescriptor],
+                &tok_core::Identity,
+            ) -> Option<tok_core::ServiceDescriptor>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.sessions = self.sessions.with_handoff_selector(Arc::new(selector));
+        self
+    }
     /// 组装纯本地签名凭证组件，验证不访问网络。
     pub fn with_resume_token_codec(
         mut self,
@@ -86,14 +122,38 @@ impl Ingress {
         self.sessions = self.sessions.with_resume_token_codec(store);
         self
     }
-    /// 注入网关任务入口与主体后端；创建过程不启动监听或 session 任务。
+    /// 注入认证、业务链及主体后端；开发模式使用临时恢复凭证。
     pub fn new(
         gateway: crate::Handle,
         config: Config,
         owner: SessionOwner,
-        authenticator: Arc<dyn Authenticator>,
+        authenticator: super::auth::Service,
         ownership: Arc<dyn OwnershipStore>,
-        executor: Arc<dyn Executor>,
+        pipeline: super::Pipeline,
+    ) -> Result<Self> {
+        let tokens = Arc::new(
+            super::resume_token::SignedResumeTokens::ephemeral()
+                .map_err(|_| ErrorCode::Internal)?,
+        );
+        Self::new_with_components(
+            gateway,
+            config,
+            owner,
+            authenticator,
+            ownership,
+            pipeline,
+            tokens,
+        )
+    }
+    /// 显式注入业务链和本地凭证实现，不创建临时密钥。
+    pub fn new_with_components(
+        gateway: crate::Handle,
+        config: Config,
+        owner: SessionOwner,
+        authenticator: super::auth::Service,
+        ownership: Arc<dyn OwnershipStore>,
+        pipeline: super::Pipeline,
+        tokens: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
     ) -> Result<Self> {
         config.validate().map_err(|_| ErrorCode::InvalidRequest)?;
         if owner.node_id != gateway.identity().node_id
@@ -111,7 +171,8 @@ impl Ingress {
             Arc::clone(&config),
             owner,
             ownership,
-            executor,
+            pipeline,
+            tokens,
             gateway,
             shutdown,
         )?;
@@ -140,7 +201,7 @@ impl GatewayIngress for Ingress {
     fn connection(&self, stream: TcpStream, shutdown: CancellationToken) -> GatewayTask {
         let config = Arc::clone(&self.config);
         let codec = self.codec.clone();
-        let authenticator = Arc::clone(&self.authenticator);
+        let authenticator = self.authenticator.clone();
         let sessions = self.sessions.clone();
         Box::pin(async move {
             super::connection::serve_connection(
@@ -176,9 +237,9 @@ impl Gateway<Ingress> {
     pub fn logic(
         config: Config,
         owner: SessionOwner,
-        authenticator: Arc<dyn Authenticator>,
+        authenticator: super::auth::Service,
         ownership: Arc<dyn OwnershipStore>,
-        executor: Arc<dyn Executor>,
+        pipeline: super::Pipeline,
     ) -> Result<Self> {
         let limits = config.gateway_limits();
         Self::new(
@@ -187,7 +248,7 @@ impl Gateway<Ingress> {
                 service_name: owner.service_name.clone(),
             },
             limits,
-            |tasks| Ingress::new(tasks, config, owner, authenticator, ownership, executor),
+            |tasks| Ingress::new(tasks, config, owner, authenticator, ownership, pipeline),
         )
     }
 }

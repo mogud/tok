@@ -75,7 +75,7 @@ gateway 内置事件转发接收正文编码器和解码器，通知处理接收
 
 ## 网关处理链与服务通信校正
 
-状态：设计已校准，**尚未实施**。目标是让 gateway 的业务执行和对其他服务的调用与普通服务一样，直接组合 `tok_execution::Request` / `Response` 及 Tower Service / Layer；`tok` 复用同一工厂与生命周期模型。通用运行器、logic session 和未来 scene 的职责及不变量见[运行模型](service-runtime.md#网关处理链与组装校正)。本专项先审查 gateway 现有路径，再按以下依赖实施；不把设计调整当作代码已迁移。
+状态：**已实施并完成本轮验收**。统一 Tower 末端入口、默认 logic RPC Service、构造期凭证注入、认证与交接处理链以及门面生命周期组装已接入；旧 Executor 桥接已移除。gateway 的业务执行和服务调用使用 `tok_execution::Request` / `Response` 及 Tower Service / Layer，`tok` 复用同一工厂与生命周期模型。通用运行器、logic session 和未来 scene 的职责及不变量见[运行模型](service-runtime.md#网关处理链与组装校正)。
 
 | 批次 | 交付 | 前置与验收 |
 | --- | --- | --- |
@@ -85,6 +85,8 @@ gateway 内置事件转发接收正文编码器和解码器，通知处理接收
 | 4. `tok` 统一装配与验收 | 门面在现有 `Factory / Init` 和应用生命周期中组装 gateway、默认或用户 Service 与 Layer；检查普通服务、logic 接入和自定义接入的相同装配原则 | 验证共享状态、生命周期停止、初始化失败、端点与能力作用域、事件订阅和普通服务调用；完成工作区相关检查、外部服务专项及文档更新，记录未运行环境 |
 
 实施时，每批先核对接口与调用链，不为保持旧内部结构而另建平行处理协议。保留客户端 wire 格式、连接与 session 状态机、已有交接及持久事件确认边界；未发布 Rust API 可直接迁移，不增加无必要的兼容别名。scene 的协议、公共服务 reminder、存储与生产认证仍分别设计，本专项不宣称实现这些能力。
+
+本轮 Windows 验证：workspace 串行测试、全目标 Clippy、rustdoc、客户端 smoke、真实 NATS 网关事件及 Redis 三进程交接通过。自定义 Tower 链覆盖统一来源、公共服务与 logic 处理、认证、交接出入站、期限与就绪。全工作区并行测试首轮 `tok-observability` 的 tracing 过滤测试失败；该测试单独运行及串行 workspace 运行通过，尚未定位并行失败原因。NATS 专项首轮有一个测试未读取环境地址而超时，修正测试后两项均通过。Linux、其他 Redis/NATS 专项与 release 构建本轮未运行。
 
 ## 后续工作
 

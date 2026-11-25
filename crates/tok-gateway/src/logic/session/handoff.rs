@@ -468,17 +468,28 @@ pub(super) async fn receive(
         .gateway_directory
         .as_ref()
         .ok_or(ErrorCode::Unavailable)?;
-    let target = directory
+    let candidates = directory
         .snapshot(&manager.inner.config.gateway_rpc_service_name)
-        .map_err(|_| ErrorCode::Unavailable)?
-        .into_iter()
-        .find(|entry| entry.node_id == expected.owner.node_id && entry.protocol == "grpc")
-        .ok_or(ErrorCode::ResumeUnavailable)?;
-    let client = tok_grpc::Client::new(
-        Duration::from_millis(manager.inner.config.handoff_timeout_ms),
-        1,
-    )
-    .map_err(|_| ErrorCode::Internal)?;
+        .map_err(|_| ErrorCode::Unavailable)?;
+    let target = match &manager.inner.handoff_selector {
+        Some(selector) => selector(&candidates, &expected.owner),
+        None => candidates
+            .iter()
+            .find(|entry| entry.node_id == expected.owner.node_id && entry.protocol == "grpc")
+            .cloned(),
+    }
+    .filter(|target| target.node_id == expected.owner.node_id && candidates.contains(target))
+    .ok_or(ErrorCode::ResumeUnavailable)?;
+    let client = match &manager.inner.handoff_service {
+        Some(service) => service.clone(),
+        None => crate::rpc::HandoffService::grpc(Arc::new(
+            tok_grpc::Client::new(
+                Duration::from_millis(manager.inner.config.handoff_timeout_ms),
+                1,
+            )
+            .map_err(|_| ErrorCode::Internal)?,
+        )),
+    };
     let mut context = tok_execution::Context::new(
         manager.gateway().identity().clone(),
         "gateway/handoff",
@@ -680,7 +691,7 @@ pub(super) async fn receive(
             receiver,
             Arc::clone(&manager.inner.config),
             Arc::clone(&manager.inner.ownership_store),
-            Arc::clone(&manager.inner.pipeline) as Arc<dyn crate::logic::Executor>,
+            Arc::clone(&manager.inner.pipeline),
         );
         if reservation
             .launch(
@@ -776,29 +787,26 @@ fn compensation_scope(manager: &SessionManager) -> Result<tok_execution::Request
     Ok(context)
 }
 async fn remote_call(
-    client: &tok_grpc::Client,
+    client: &crate::rpc::HandoffService,
     target: &tok_core::ServiceDescriptor,
     context: tok_execution::Request<()>,
     request: proto::HandoffRequest,
     action: Option<HandoffAction>,
     limit: usize,
 ) -> std::result::Result<tok_execution::Response<proto::HandoffResponse>, Status> {
+    let operation = match action {
+        None => crate::rpc::HandoffOperation::Prepare,
+        Some(HandoffAction::Commit) => crate::rpc::HandoffOperation::Commit,
+        Some(HandoffAction::Cancel) => crate::rpc::HandoffOperation::Cancel,
+        Some(HandoffAction::Complete) => crate::rpc::HandoffOperation::Complete,
+    };
     client
-        .execute(
-            target,
-            context.map(|()| tonic::Request::new(request)),
-            move |channel, request| async move {
-                let mut client = proto::gateway_rpc_client::GatewayRpcClient::new(channel)
-                    .max_decoding_message_size(limit)
-                    .max_encoding_message_size(limit);
-                match action {
-                    None => client.prepare_handoff(request).await,
-                    Some(HandoffAction::Commit) => client.commit_handoff(request).await,
-                    Some(HandoffAction::Cancel) => client.cancel_handoff(request).await,
-                    Some(HandoffAction::Complete) => client.complete_handoff(request).await,
-                }
-            },
-        )
+        .call(context.map(|()| crate::rpc::HandoffCall {
+            target: target.clone(),
+            request,
+            operation,
+            max_message_bytes: limit,
+        }))
         .await
 }
 async fn release_failed_restore(manager: &SessionManager, ownership: SessionOwnership) {

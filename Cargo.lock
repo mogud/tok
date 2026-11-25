@@ -2120,7 +2120,6 @@ dependencies = [
  "tok-grpc",
  "tok-infra",
  "tok-lifecycle",
- "tok-message",
  "tok-nats",
  "tok-session",
  "tokio",

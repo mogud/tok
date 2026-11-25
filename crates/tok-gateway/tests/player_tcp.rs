@@ -1,6 +1,9 @@
 //! 真实 TCP 上的认证、玩家串行、容量、会话接管与异常边界集成测试。
 
 mod codec;
+#[path = "support/executor.rs"]
+mod executor_support;
+use executor_support::Executor;
 use prost::Message;
 use std::{
     collections::BTreeMap,
@@ -15,10 +18,7 @@ use tok_core::Identity as SessionOwner;
 use tok_gateway::{
     ErrorCode, Gateway,
     codec::{FrameCodec, VERSION},
-    logic::{
-        AuthenticatedIdentity, AuthenticationTask, Authenticator, Config, Executor, SessionManager,
-        Task,
-    },
+    logic::{AuthenticatedIdentity, AuthenticationTask, Config, SessionManager, Task},
     protocol::{self, Frame, frame::Content},
 };
 use tok_infra::ownership::MemoryOwnership;
@@ -36,7 +36,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 struct Auth;
-impl Authenticator for Auth {
+impl Auth {
     fn authenticate(&self, credential: String) -> AuthenticationTask<'_> {
         Box::pin(async move {
             if credential == "slow" {
@@ -211,9 +211,15 @@ impl Fixture {
                     node_id: "local".into(),
                     service_name: "player-gateway".into(),
                 },
-                Arc::new(Auth),
+                tok_gateway::logic::auth::Service::new(tower::service_fn(
+                    |request: tok_execution::Request<String>| async move {
+                        Auth.authenticate(request.input)
+                            .await
+                            .map(tok_execution::Response::new)
+                    },
+                )),
                 backend(Arc::clone(&ownership)),
-                Arc::new(TestExecutor(Arc::clone(&tracker))),
+                executor_support::pipeline(Arc::new(TestExecutor(Arc::clone(&tracker)))),
             )?;
             if dynamic {
                 let subscriber = tok_events::Subscriber::new(
@@ -2201,6 +2207,7 @@ async fn nats_independent_gateways_share_dynamic_topics_and_keep_fixed_interest_
     use tok_gateway::logic::events::Target;
     use tok_nats::{Bus, Config as NatsConfig};
     let config_nats = NatsConfig {
+        url: std::env::var("TOK_TEST_NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into()),
         namespace: format!("topics-{}", uuid::Uuid::new_v4()),
         max_message_bytes: 4096,
         ..Default::default()

@@ -1,6 +1,6 @@
 [package]
 name = "tok-gateway"
-description = "tok PlayerGateway 与 SceneGateway 扩展骨架"
+description = "tok 网关运行与可组合接入组件"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,6 @@ tok-execution.workspace = true
 tok-lifecycle.workspace = true
 tower.workspace = true
 tok-events.workspace = true
-tok-message.workspace = true
 tok-grpc.workspace = true
 prost.workspace = true
 tokio.workspace = true
