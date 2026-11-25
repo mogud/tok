@@ -55,6 +55,8 @@ AGENTS.md 已记录有官方依据的 API 组织规则：功能命名空间公�
 
 tok-infra 的内存发现、请求锁及路由默认可用；Redis 后端由 `redis` feature 开启，session 所有权由 `ownership` feature 开启，Redis 所有权需要两者。内存与 Redis 服务注册使用相同的基础身份和地址校验；Redis 发现遇到存活但缺失正文、超大或没有租期的节点记录时拒绝刷新，Redis 所有权的转移迟到检查使用实际写入的毫秒租期，内存所有权释放已过期租约返回 false。`just infra-feature-check` 单独检查各 feature 组合，现有 Redis 专项命令显式启用对应 feature。
 
+logic RPC 事件信封保留原始 traceparent / tracestate，调用自身追踪仍由 gRPC metadata 传播。事件表对每个处理者返回的 timer 更新立即进行结构校验，失败时不执行后续处理者；事件配置可调整处理者容量但不能替换必需校验器，timer 容量由 session 调度器校验，已发生的业务副作用不回滚。同一事件解码器只能通过便捷注册安装一次，追加处理者使用 `register_event_handler`。逻辑通知使用通用正文 codec，protobuf 便捷入口位于 `tok-protobuf::session`。
+
 Redis 发现的 `max_nodes` 是快照读取上限而不是全局注册容量；超限使刷新失败。Redis 所有权的 epoch 和最新登录标记在租约失效后保留，以维持代次及重登校验，主体增长会带来持久键增长，需要部署侧规划回收策略；不能删除标记后仍接受旧凭证快速重登。
 
 Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。

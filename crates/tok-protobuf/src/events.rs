@@ -38,3 +38,9 @@ impl<C: Send, O, F> RegistryExt for tok_events::Registry<C, O, F> {
         self.enable_codec::<E, _>(crate::Codec)
     }
 }
+#[cfg(feature = "session")]
+impl RegistryExt for tok_session::logic::rpc::EventRegistryMut<'_> {
+    fn enable_protobuf<E: Event + prost::Message + Default>(&mut self) -> Result<(), Error> {
+        self.enable_codec::<E, _>(crate::Codec)
+    }
+}

@@ -107,4 +107,7 @@ message EventRequest {
   bytes body = 4;
   // 在内部 RPC 转发中保留事件的路由主题。
   optional string topic = 5;
+  // 事件原始追踪载体；与本次 gRPC 调用的 metadata 分开保留。
+  optional string traceparent = 6;
+  optional string tracestate = 7;
 }

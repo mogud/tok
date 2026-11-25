@@ -88,6 +88,7 @@ impl<F> From<tok_execution::Error<F>> for DispatchError<F> {
 
 type Erased = dyn Any + Send + Sync;
 type Decoder = Box<dyn Fn(&Message) -> Result<Box<Erased>, DecodeFailure> + Send + Sync>;
+type Validator<O, F> = dyn Fn(&O) -> Result<(), F> + Send + Sync;
 enum DecodeFailure {
     Invalid(Error),
     Codec(Box<dyn std::error::Error + Send + Sync>),
@@ -146,6 +147,7 @@ pub struct Registry<C = (), O = Outcome, F = Error> {
     capacity: usize,
     count: usize,
     entries: BTreeMap<String, Entry<C, O, F>>,
+    validator: Option<Box<Validator<O, F>>>,
 }
 impl<C, O, F> Default for Registry<C, O, F> {
     fn default() -> Self {
@@ -153,10 +155,17 @@ impl<C, O, F> Default for Registry<C, O, F> {
             capacity: 65_536,
             count: 0,
             entries: BTreeMap::new(),
+            validator: None,
         }
     }
 }
 impl<C: Send, O, F> Registry<C, O, F> {
+    /// 查询指定事件类型是否已安装远程正文解码器。
+    pub fn has_codec<E: Event>(&self) -> bool {
+        self.entries
+            .get(E::NAME)
+            .is_some_and(|entry| entry.type_id == TypeId::of::<E>() && entry.decoder.is_some())
+    }
     /// 创建有界空表，不连接网络或创建任务。
     pub fn new(capacity: usize) -> Result<Self, Error> {
         if capacity == 0 {
@@ -166,7 +175,28 @@ impl<C: Send, O, F> Registry<C, O, F> {
             capacity,
             count: 0,
             entries: BTreeMap::new(),
+            validator: None,
         })
+    }
+    /// 调整处理者容量；零值或小于已注册数量的容量均被拒绝，不更改现有注册。
+    pub fn set_capacity(&mut self, capacity: usize) -> Result<(), Error> {
+        if capacity == 0 {
+            return Err(Error::InvalidCapacity);
+        }
+        if capacity < self.count {
+            return Err(Error::CapacityExceeded);
+        }
+        self.capacity = capacity;
+        Ok(())
+    }
+    /// 安装每个处理结果的同步校验；失败按处理错误停止后续处理者。
+    /// 校验器应短小且不阻塞，调用期限仍覆盖校验和结果接受。
+    pub fn with_validator(
+        mut self,
+        validator: impl Fn(&O) -> Result<(), F> + Send + Sync + 'static,
+    ) -> Self {
+        self.validator = Some(Box::new(validator));
+        self
     }
     /// 注册借用状态的处理者；需要中间件时用 register_service 安装 Tower 链。
     pub fn register<E, H>(&mut self, handler: H) -> Result<(), Error>
@@ -267,7 +297,7 @@ impl<C: Send, O, F> Registry<C, O, F> {
                 "事件 Rust 类型与注册不匹配",
             )));
         }
-        Self::execute(entry, state, execution, request.input).await
+        self.execute(entry, state, execution, request.input).await
     }
     /// 解码一次后执行同一注册链；保留原 `Arc<Message>` 于扩展中，转发不得重新编码。
     /// 此入口不施加正文大小上限，传输适配器应在接收和解码前执行自己的限制。
@@ -297,9 +327,10 @@ impl<C: Send, O, F> Registry<C, O, F> {
             DecodeFailure::Codec(error) => DispatchError::Decode(error),
         })?;
         execution.extensions_mut().insert(request.input);
-        Self::execute(entry, state, execution, event.as_ref()).await
+        self.execute(entry, state, execution, event.as_ref()).await
     }
     async fn execute(
+        &self,
         entry: &Entry<C, O, F>,
         state: &mut C,
         request: Request<()>,
@@ -314,6 +345,11 @@ impl<C: Send, O, F> Registry<C, O, F> {
                 .map_err(|_| DispatchError::Invalid(Error::InvalidInput("事件执行上下文无效")))?;
             let child = Request::from_parts(context, (), request.extensions().clone());
             let response = handler.call(state, child, event).await?;
+            if let Some(validator) = &self.validator {
+                let result = validator(&response.output);
+                request.context.check().map_err(DispatchError::Stopped)?;
+                result.map_err(DispatchError::Handler)?;
+            }
             extensions.extend(response.extensions());
             results.push(response.output);
         }

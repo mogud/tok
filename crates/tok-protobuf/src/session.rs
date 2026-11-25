@@ -9,6 +9,14 @@ use tok_session::{
 use tonic::Status;
 use tower::Service;
 
+/// 使用 protobuf 编码逻辑会话通知；下行序号由 session 分配。
+pub fn notification<M: prost::Message>(
+    message_id: u32,
+    message: &M,
+) -> Result<tok_session::LogicalMessage, tok_session::NotificationError> {
+    tok_session::notification(message_id, message, &crate::Codec)
+}
+
 /// 逻辑会话 protobuf 处理链的便捷注册。
 pub trait RegistryExt {
     /// 注册使用 protobuf 的 Tower 处理链。
@@ -125,7 +133,7 @@ where
 
 /// 逻辑会话的 protobuf 事件注册，不要求消息注册器支持静态注册。
 pub trait EventRegistryExt {
-    /// 注册 protobuf 服务器事件。
+    /// 注册 protobuf 服务器事件并安装解码器；追加处理者使用 `register_event_handler`。
     fn register_event<E, H>(&mut self, handler: H) -> Result<(), Error>
     where
         E: tok_events::Event + prost::Message + Default,

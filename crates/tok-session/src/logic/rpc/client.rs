@@ -55,6 +55,8 @@ impl Client {
             event_id: event.event_id.to_string(),
             event_type: event.event_type.clone(),
             body: event.body.clone(),
+            traceparent: event.trace_context.traceparent.clone(),
+            tracestate: event.trace_context.tracestate.clone(),
         });
         let span = tracing::info_span!(parent: execution.span(), "rpc_event_client", node_id = %target.node_id, service_name = %target.service_name, event_id = %event.event_id);
         let response = self

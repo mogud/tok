@@ -134,6 +134,8 @@ async fn logic_service_consumes_configuration_and_session_events_in_distinct_sco
     assert_eq!(sessions.load(Ordering::SeqCst), 0);
     let result = endpoint
         .handle_event(tonic::Request::new(proto::EventRequest {
+            traceparent: None,
+            tracestate: None,
             context: Some(proto::CallContext {
                 node_id: "node".into(),
                 service_name: "logic".into(),

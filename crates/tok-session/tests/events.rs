@@ -33,6 +33,13 @@ impl Event for Update {
         tok_events::Topic::named("realm:42")
     }
 }
+struct RejectDecoder;
+impl tok_core::codec::Decode<Update> for RejectDecoder {
+    type Error = std::io::Error;
+    fn decode(&self, _: &[u8]) -> Result<Update, Self::Error> {
+        Err(std::io::Error::other("unexpected replacement"))
+    }
+}
 #[tokio::test]
 async fn event_handlers_are_inaccessible_to_requests_and_timers_and_require_session_identity() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -58,6 +65,15 @@ async fn event_handlers_are_inaccessible_to_requests_and_timers_and_require_sess
                 .get::<Arc<tok_events::Message>>()
                 .unwrap();
             assert_eq!(original.event_id, request.input.event.event_id);
+            assert_eq!(original.trace_context, request.input.event.trace_context);
+            assert_eq!(
+                original.trace_context.traceparent.as_deref(),
+                Some("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")
+            );
+            assert_eq!(
+                original.trace_context.tracestate.as_deref(),
+                Some("vendor=value")
+            );
             let context = request.input.state;
             let id = &request.input.event.event_id;
             assert_eq!(request.input.event.topic.as_str(), Some("realm:42"));
@@ -75,8 +91,17 @@ async fn event_handlers_are_inaccessible_to_requests_and_timers_and_require_sess
             })
         })
         .unwrap();
+    assert!(
+        registry
+            .register_event_with_codec::<Update, _, _>(RejectDecoder, |_| Box::pin(async {
+                Ok(tok_execution::Response::new(None))
+            }))
+            .is_err()
+    );
     registry
-        .register_event::<Update, _>(|_| Box::pin(async { Ok(tok_execution::Response::new(None)) }))
+        .register_event_handler::<Update, _>(|_| {
+            Box::pin(async { Ok(tok_execution::Response::new(None)) })
+        })
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -121,7 +146,10 @@ async fn event_handlers_are_inaccessible_to_requests_and_timers_and_require_sess
         event_id: EventId::new("operation-1").unwrap(),
         event_type: Update::NAME.into(),
         body: Update { value: 7 }.encode_to_vec(),
-        trace_context: Default::default(),
+        trace_context: tok_events::TraceContext {
+            traceparent: Some("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".into()),
+            tracestate: Some("vendor=value".into()),
+        },
     };
     assert_eq!(
         player_client
@@ -238,6 +266,94 @@ async fn event_handlers_are_inaccessible_to_requests_and_timers_and_require_sess
 }
 
 #[tokio::test]
+async fn invalid_timer_result_stops_later_handlers_for_all_registration_paths() {
+    use tower::ServiceExt;
+    for direct_registration in [false, true] {
+        let mut registry = HandlerRegistry::new();
+        assert!(registry.events_mut().set_capacity(0).is_err());
+        registry.events_mut().set_capacity(2).unwrap();
+        if direct_registration {
+            registry
+                .events_mut()
+                .register_service::<Update, _>(tok_events::handler(|_| {
+                    Box::pin(async {
+                        Ok(tok_execution::Response::new(Some(TimerUpdate::ReplaceAll(
+                            vec![tok_session::TimerSpec {
+                                timer_id: "bad".into(),
+                                message_id: 0,
+                                body: vec![],
+                                due_at_ms: 1,
+                                interval_ms: None,
+                            }],
+                        ))))
+                    })
+                }))
+                .unwrap();
+            registry
+                .events_mut()
+                .enable_codec::<Update, _>(test_codec::Codec)
+                .unwrap();
+        } else {
+            registry
+                .register_event::<Update, _>(|_| {
+                    Box::pin(async {
+                        Ok(tok_execution::Response::new(Some(TimerUpdate::ReplaceAll(
+                            vec![tok_session::TimerSpec {
+                                timer_id: "bad".into(),
+                                message_id: 0,
+                                body: vec![],
+                                due_at_ms: 1,
+                                interval_ms: None,
+                            }],
+                        ))))
+                    })
+                })
+                .unwrap();
+        }
+        let called = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&called);
+        registry
+            .register_event_handler::<Update, _>(move |_| {
+                let observed = Arc::clone(&observed);
+                Box::pin(async move {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    Ok(tok_execution::Response::new(None))
+                })
+            })
+            .unwrap();
+        registry.events_mut().set_capacity(3).unwrap();
+        assert!(registry.events_mut().set_capacity(1).is_err());
+        let envelope = tok_events::Envelope::new(EventId::generate(), Update { value: 7 }).unwrap();
+        let context = CallContext {
+            node_id: "node".into(),
+            service_name: "player".into(),
+            bid: None,
+            request_id: 1,
+            session: None,
+            timer: None,
+        };
+        let mut local = context.clone();
+        assert!(
+            registry
+                .events()
+                .dispatch(&mut local, root(&envelope, tracing::Span::none()))
+                .await
+                .is_err()
+        );
+        let event = Arc::new(test_events::immediate(&envelope).unwrap());
+        let result = registry
+            .into_service()
+            .oneshot(root(
+                tok_session::logic::rpc::Input::Event(context, event),
+                tracing::Span::none(),
+            ))
+            .await;
+        assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
+        assert_eq!(called.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn ordered_event_handlers_compose_timer_effects_without_client_payloads() {
     fn spec(id: &str) -> tok_session::TimerSpec {
         tok_session::TimerSpec {
@@ -282,13 +398,22 @@ async fn ordered_event_handlers_compose_timer_effects_without_client_payloads() 
     ];
     for (effects, expected) in cases {
         let mut registry = HandlerRegistry::new();
-        for effect in effects {
-            registry
-                .register_event::<Update, _>(move |_| {
-                    let effect = effect.clone();
-                    Box::pin(async move { Ok(tok_execution::Response::new(Some(effect))) })
-                })
-                .unwrap();
+        for (index, effect) in effects.into_iter().enumerate() {
+            if index == 0 {
+                registry
+                    .register_event::<Update, _>(move |_| {
+                        let effect = effect.clone();
+                        Box::pin(async move { Ok(tok_execution::Response::new(Some(effect))) })
+                    })
+                    .unwrap();
+            } else {
+                registry
+                    .register_event_handler::<Update, _>(move |_| {
+                        let effect = effect.clone();
+                        Box::pin(async move { Ok(tok_execution::Response::new(Some(effect))) })
+                    })
+                    .unwrap();
+            }
         }
         let id = EventId::generate();
         let event = Arc::new(

@@ -787,7 +787,7 @@ Channel 缓存有界，按 LRU 淘汰最久未访问的连接；命中会刷新�
 每次调用配置期限且不自动重试。超时不表示远端业务已回滚；未知结果由游戏处理。
 用户可直接注入自行组装的 Tower Service，选择并发限制、过载和锁策略。
 普通业务入口不会自动加锁。
-[`session::notification`] 编码强类型通知，真正下行序号和补发由后续网关 session 分配。
+[`session::notification`] 使用调用方提供的正文 codec 编码强类型通知；protobuf 便捷入口为 [`protobuf::session::notification`]。下行序号和补发由网关 session 分配。
 
 运行 `just rpc-smoke` 可以验证示例 player 与 guild 的内部调用并退出。
 此检查使用构造的内部会话上下文；登录认证和客户端 session 由 `just client-smoke` 单独验证。
@@ -1382,7 +1382,7 @@ let factory = move |init: Init| -> InitFuture {
 ```
 
 RPC、timer 的 `register_service` / `register_timer_service` 接收 `Request<(CallContext, Req)>`；事件路由使用 `Request<events::Input<...>>`。
-同一个泛型 Layer 可以读取共同的 `request.context`，正文和结果保持各自类型。`HandlerRegistry::events_mut()` 配置事件链，`events()` 读取同一表供本地执行。
+同一个泛型 Layer 可以读取共同的 `request.context`，正文和结果保持各自类型。`HandlerRegistry::events_mut()` 配置事件链和处理者容量，`events()` 读取同一表供本地执行；配置入口保留 session 必需的 timer 更新校验。
 RPC 默认服务执行上限为 30 秒，可用 `with_execution` 显式设置；有效 grpc-timeout 只会缩短上限。停止和期限错误只在 RPC 边界映射为 Status。
 事件多个处理者的 timer 更新按注册顺序合成，后续 ReplaceAll 覆盖之前更新；最终更新仍由 session 校验和应用，不产生客户端回应。
 
@@ -1614,7 +1614,7 @@ Ingress 不依赖 NATS，也不限制只能安装一个事件消费任务；可�
 
 需要会话内定制处理时，注入自己的 [`gateway::logic::Executor`]，实现 execute_event 并委托其他来源给 RpcExecutor。
 事件仍先进入会话 FIFO，续租并检查所有权后执行；默认 RPC 适配调用 LogicRpc.HandleEvent，返回独立 EventResponse（序号、错误、timer 更新），类型上没有客户端 payload。
-[`protobuf::session::EventRegistryExt::register_event`] 与普通请求、timer 表隔离；注册器通过 `into_service` 提供统一 Tower 入口，事件路由通过同一事件 Registry 安装 Layer。
+[`protobuf::session::EventRegistryExt::register_event`] 与普通请求、timer 表隔离，首次注册事件时安装解码器；同类型后续处理者使用 `HandlerRegistry::register_event_handler` 追加，不替换解码器。注册器通过 `into_service` 提供统一 Tower 入口，事件路由通过同一事件 Registry 安装 Layer。每个处理者的 timer 更新返回后立即校验；无效时停止后续处理者，已有业务副作用不回滚。有效更新按注册顺序合并，最终容量由 session 调度器校验。
 GatewayIngress、Handler、SessionManager 服务器 API、Executor 分别覆盖接入、网关事件编排、会话筛选和串行执行扩展。
 游戏附加内存状态不会自动迁移，若需跨网关恢复，应另外设计快照与恢复规则。
 
@@ -1648,7 +1648,7 @@ handler_timeout_ms = 5000
 max_subscriptions 限制实际 topic/类型订阅数，max_pending_subscriptions 限制建立操作和探测 SID；client_capacity 控制命令缓冲与并发发布，handler_timeout_ms 约束当前 handler。
 连接/发布的 operation_timeout_ms 与 handler 等待期限分别管理。
 配置校验不连接 NATS，URL 凭据不进入 Debug 或框架错误。坏包拒绝并记录，队列容量不足快速拒绝，不积压重试。
-W3C traceparent / tracestate 使用标准 NATS headers；发布、网关接收、session 排队和内部 RPC 保持关联，指标不使用玩家 ID 标签。
+W3C traceparent / tracestate 使用标准 NATS headers；转发到 logic 时内部 RPC 保留事件原始追踪载体，调用 metadata 单独传播当前调用追踪。发布、网关接收、session 排队和内部 RPC 保持关联，指标不使用玩家 ID 标签。
 
 `just nats-test` 使用 TOK_TEST_NATS_URL（默认本机 4222）验证真实 NATS、独立网关、坏包、断线、过载、无回环发布和订阅就绪确认。
 `just nats-smoke` 使用 events.toml 真实登录客户端，发布 AddValue 后由游戏网关订阅者转发给 player；发布 ValueChanged 后由订阅者转换为 ValueNotice。
