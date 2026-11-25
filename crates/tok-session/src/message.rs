@@ -30,17 +30,21 @@ pub struct LogicalMessage {
 
 /// 主体通知消息构造失败。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum NotificationError {
+pub enum NotificationError<E = std::convert::Infallible> {
     /// 消息编号零保留为无消息。
     #[error("通知消息 ID 必须非零")]
     InvalidMessageId,
+    /// 正文编码失败，保留编码器的原始错误。
+    #[error("通知正文编码失败：{0}")]
+    Encode(E),
 }
 
 /// 编码主体通知；下行序号由网关 session 分配。
-pub fn notification<M: prost::Message>(
+pub fn notification<M, C: tok_core::codec::Encode<M>>(
     message_id: u32,
     message: &M,
-) -> Result<LogicalMessage, NotificationError> {
+    codec: &C,
+) -> Result<LogicalMessage, NotificationError<C::Error>> {
     if message_id == 0 {
         return Err(NotificationError::InvalidMessageId);
     }
@@ -50,30 +54,40 @@ pub fn notification<M: prost::Message>(
         request_id: 0,
         server_seq: None,
         error_code: 0,
-        body: message.encode_to_vec(),
+        body: codec.encode(message).map_err(NotificationError::Encode)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[derive(Clone, PartialEq, prost::Message)]
-    struct Notice {
-        #[prost(uint32, tag = "1")]
-        value: u32,
+    struct Codec;
+    impl tok_core::codec::Encode<u8> for Codec {
+        type Error = &'static str;
+        fn encode(&self, value: &u8) -> Result<Vec<u8>, Self::Error> {
+            if *value == 0 {
+                Err("invalid")
+            } else {
+                Ok(vec![*value])
+            }
+        }
     }
     #[test]
     fn notification_encodes_body_and_reserves_zero_id() {
-        let notice = Notice { value: 42 };
+        let notice = 42;
         assert_eq!(
-            notification(0, &notice),
+            notification(0, &notice, &Codec),
             Err(NotificationError::InvalidMessageId)
         );
-        let message = notification(7, &notice).unwrap();
+        let message = notification(7, &notice, &Codec).unwrap();
         assert_eq!(message.kind, MessageKind::Notify);
         assert_eq!(message.message_id, 7);
         assert_eq!(message.request_id, 0);
         assert_eq!(message.server_seq, None);
-        assert_eq!(prost::Message::decode(message.body.as_slice()), Ok(notice));
+        assert_eq!(message.body, vec![notice]);
+        assert_eq!(
+            notification(7, &0, &Codec),
+            Err(NotificationError::Encode("invalid"))
+        );
     }
 }

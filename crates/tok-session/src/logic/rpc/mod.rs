@@ -13,7 +13,7 @@ pub mod timer;
 pub use binding::Binding;
 pub use client::Client;
 pub use context::CallContext;
-pub use handler::{HandlerRegistry, HandlerReply};
+pub use handler::{EventRegistryMut, HandlerRegistry, HandlerReply};
 pub use input::{Input, Output};
 pub use registry_service::RegistryService;
 pub use service::Service;

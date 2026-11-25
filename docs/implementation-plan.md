@@ -67,6 +67,8 @@ NATS 适配已迁入 `tok-nats`；`tok-events` 保留事件契约、传输接口
 
 Protobuf 便捷接口集中于 `tok-protobuf`，通过 `events`、`message`、`nats` 和 `session` feature 按需安装扩展；通用 crate 只接收 codec 或编码函数。逻辑会话请求、事件和 timer 均可安装自定义正文解码器；NATS 发布在取得容量后编码并保留原执行范围。
 
+logic 事件跨 RPC 保留事件原始追踪载体，同一类型的解码器与追加处理者显式区分；每个事件处理者的 timer 更新先校验再按顺序合并。session 通知正文由通用 codec 编码，protobuf 便捷入口归 tok-protobuf。当前实现及验证范围以状态文档为准。
+
 gateway 内置事件转发接收正文编码器和解码器，通知处理接收解码器；它们不限定 Protobuf。通用 crate 的测试使用本地测试 codec，适配层分别覆盖 Protobuf 的消息、事件、会话和 NATS 组合。
 
 事件边界校正：通用正文编码与分发不设固定传输字节上限，NATS 按配置校验完整信封及追踪头；topic 中 `*` / `>` 是普通字符，NATS 映射保持无通配歧义。统一使用 codec 安装解码器；请求式发布优先显式追踪载体，再使用请求 Context 的 span，独立发布不隐式捕获任务 span。后端诊断保留安全错误类别，不输出凭据、URL 或正文；持久事件经 session 排队不视为业务完成。

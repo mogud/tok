@@ -17,6 +17,54 @@ pub(crate) type EventTask<'a> =
 type RegisteredHandler =
     dyn Fn(ExecutionRequest<(CallContext, Vec<u8>)>) -> CallTask<'static> + Send + Sync;
 
+/// 事件注册配置入口；保留 session 必需的逐处理结果校验，不暴露替换整个事件表的能力。
+pub struct EventRegistryMut<'a> {
+    registry: &'a mut tok_events::Registry<CallContext, Option<TimerUpdate>, Status>,
+}
+impl EventRegistryMut<'_> {
+    /// 调整处理者容量，不改变已有注册或校验器。
+    pub fn set_capacity(&mut self, capacity: usize) -> Result<(), tok_events::Error> {
+        self.registry.set_capacity(capacity)
+    }
+    /// 注册借用状态的事件处理者。
+    pub fn register<E, H>(&mut self, handler: H) -> Result<(), tok_events::Error>
+    where
+        E: tok_events::Event,
+        H: for<'a> Fn(
+                ExecutionRequest<tok_events::Input<'a, CallContext, E>>,
+            ) -> tok_events::Task<'a, Response<Option<TimerUpdate>>, Status>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.registry.register::<E, _>(handler)
+    }
+    /// 注册类型化 Tower 处理链。
+    pub fn register_service<E, S>(&mut self, service: S) -> Result<(), tok_events::Error>
+    where
+        E: tok_events::Event,
+        S: Clone + Send + Sync + 'static,
+        for<'a> S: Service<
+                ExecutionRequest<tok_events::Input<'a, CallContext, E>>,
+                Response = Response<Option<TimerUpdate>>,
+                Error = Status,
+            >,
+        for<'a> <S as Service<ExecutionRequest<tok_events::Input<'a, CallContext, E>>>>::Future:
+            Send,
+    {
+        self.registry.register_service::<E, _>(service)
+    }
+    /// 为已注册事件安装正文解码器；再次调用会显式替换原解码器。
+    pub fn enable_codec<E, D>(&mut self, decoder: D) -> Result<(), tok_events::Error>
+    where
+        E: tok_events::Event,
+        D: tok_core::codec::Decode<E> + Send + Sync + 'static,
+        D::Error: std::error::Error + Send + Sync + 'static,
+    {
+        self.registry.enable_codec::<E, _>(decoder)
+    }
+}
+
 /// 强类型业务回应与仅供 session 消费的计时更新。
 pub struct HandlerReply<M> {
     /// 编码给调用方的业务回应。
@@ -63,7 +111,12 @@ impl<G: tok_execution::Registry + ?Sized> HandlerRegistry<G> {
             handlers: tok_message::Registry::from_shared_registry(registry),
             error: Box::new(error),
             timers: BTreeMap::new(),
-            events: tok_events::Registry::default(),
+            events: tok_events::Registry::default().with_validator(|update| {
+                if let Some(update) = update {
+                    validate_timer_update(update)?;
+                }
+                Ok(())
+            }),
         }
     }
 }
@@ -137,7 +190,8 @@ where
     }
 }
 impl<G: tok_execution::Registry + ?Sized> HandlerRegistry<G> {
-    /// 使用指定正文解码器注册服务器事件。
+    /// 注册服务器事件处理者并安装解码器；每个事件类型只能安装一次解码器。
+    /// 追加处理者使用 `register_event_handler`，显式更换解码器可通过 `events_mut`。
     pub fn register_event_with_codec<E, D, H>(
         &mut self,
         decoder: D,
@@ -154,6 +208,11 @@ impl<G: tok_execution::Registry + ?Sized> HandlerRegistry<G> {
             + Sync
             + 'static,
     {
+        if self.events.has_codec::<E>() {
+            return Err(super::Error::Configuration(
+                "事件解码器已安装，请单独追加处理者".into(),
+            ));
+        }
         self.events
             .register::<E, _>(handler)
             .map_err(configuration)?;
@@ -161,15 +220,36 @@ impl<G: tok_execution::Registry + ?Sized> HandlerRegistry<G> {
             .enable_codec::<E, _>(decoder)
             .map_err(configuration)
     }
+    /// 为已安装解码器的事件追加处理者，不替换解码器。
+    pub fn register_event_handler<E, H>(&mut self, handler: H) -> Result<(), super::Error>
+    where
+        E: tok_events::Event,
+        H: for<'a> Fn(
+                ExecutionRequest<tok_events::Input<'a, CallContext, E>>,
+            ) -> tok_events::Task<'a, Response<Option<TimerUpdate>>, Status>
+            + Send
+            + Sync
+            + 'static,
+    {
+        if !self.events.has_codec::<E>() {
+            return Err(super::Error::Configuration("事件尚未安装解码器".into()));
+        }
+        self.events.register::<E, _>(handler).map_err(configuration)
+    }
     /// 读取同一事件表，在当前调用中直接分发本地事件。
     pub fn events(&self) -> &tok_events::Registry<CallContext, Option<TimerUpdate>, Status> {
         &self.events
     }
-    /// 组装期间安装事件处理者、路由级 Tower 链及解码适配。
-    pub fn events_mut(
-        &mut self,
-    ) -> &mut tok_events::Registry<CallContext, Option<TimerUpdate>, Status> {
-        &mut self.events
+    /// 配置事件容量、处理者、Tower 链及解码适配，不允许替换必需校验器。
+    ///
+    /// ```compile_fail
+    /// let mut registry = tok_session::logic::rpc::HandlerRegistry::new();
+    /// *registry.events_mut() = tok_events::Registry::default();
+    /// ```
+    pub fn events_mut(&mut self) -> EventRegistryMut<'_> {
+        EventRegistryMut {
+            registry: &mut self.events,
+        }
     }
     /// 使用指定解码器安装 timer 的类型化 Tower 链，保留原上下文及无客户端回应的结果约束。
     pub fn register_timer_service_with_codec<Req, D, S>(
@@ -261,10 +341,11 @@ where
                 )
                 .await
                 .map_err(event_status)?;
-            Ok(effects.map(|effects| proto::EventResponse {
+            let effects = effects.map(merge_timers);
+            Ok(effects.map(|timers| proto::EventResponse {
                 request_id: id,
                 error: None,
-                timers: merge_timers(effects).map(crate::logic::rpc::timer::encode_update),
+                timers: timers.map(crate::logic::rpc::timer::encode_update),
             }))
         })
     }
@@ -422,4 +503,31 @@ fn merge_timers(effects: Vec<Option<TimerUpdate>>) -> Option<TimerUpdate> {
         });
     }
     result
+}
+
+fn validate_timer_update(update: &TimerUpdate) -> Result<(), Status> {
+    let (upsert, cancel) = match update {
+        TimerUpdate::ReplaceAll(specs) => (specs.as_slice(), &[][..]),
+        TimerUpdate::Patch { upsert, cancel } => (upsert.as_slice(), cancel.as_slice()),
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    let valid_id = |id: &str| !id.trim().is_empty() && id.len() <= 256;
+    for spec in upsert {
+        if !valid_id(&spec.timer_id)
+            || !ids.insert(spec.timer_id.as_str())
+            || spec.message_id == 0
+            || spec.due_at_ms < 0
+            || spec
+                .interval_ms
+                .is_some_and(|ms| ms == 0 || ms > i64::MAX as u64)
+        {
+            return Err(Status::internal("事件处理者返回的计时更新无效"));
+        }
+    }
+    for id in cancel {
+        if !valid_id(id) || !ids.insert(id.as_str()) {
+            return Err(Status::internal("事件处理者返回的计时更新无效"));
+        }
+    }
+    Ok(())
 }

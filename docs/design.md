@@ -217,6 +217,8 @@ tok-proto 仅提供生成协议；tok-message::codec 在 tok-execution 上适配
 
 tok-message::rpc 承载普通业务 CallContext、客户端、Service、绑定槽与请求锁适配。tok-session::logic::rpc 承载 logic CallContext、客户端、Service、绑定槽和 timer/事件转换；其 HandlerRegistry 复用公共消息 Registry。普通业务入口拒绝逻辑 session 与 timer 字段。tok-grpc 明确限于 Tonic/gRPC 的连接、监听、调用预算、取消和追踪，不理解编号消息或 logic 协议。
 
+logic 事件通过内部 RPC 保留事件原始追踪载体，gRPC metadata 单独传播当前调用追踪。同一事件类型先安装一个正文解码器，再追加处理者；每个处理者返回时立即校验 timer 更新，失败停止后续处理者，成功的更新按顺序合并，最终数量与字节容量由 session 调度器校验。事件配置入口允许调整注册容量和安装处理链，但不允许替换 session 必需的校验器。通知正文采用 tok-core codec，protobuf 便利适配位于 tok-protobuf。
+
 ## 玩家契约的领域边界（2026-10-21）
 
 tok-session 的会话、逻辑消息和计时类型继续根导出；ownership 与 credentials 是独立功能命名空间，各自定义 Error / Result，不提供玩家根错误。所有权持有者复用 tok-core::Identity，Record 只组合会话身份和持有者，不重复定义部署服务身份。

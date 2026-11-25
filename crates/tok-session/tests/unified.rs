@@ -108,12 +108,24 @@ async fn all_sources_pass_through_one_service_and_mismatched_result_is_rejected(
         event_type: "game.update".into(),
         body: vec![],
         topic: None,
+        traceparent: None,
+        tracestate: None,
     };
     assert!(
         service
-            .handle_event(tonic::Request::new(event))
+            .handle_event(tonic::Request::new(event.clone()))
             .await
             .is_ok()
+    );
+    let mut invalid_trace = event;
+    invalid_trace.tracestate = Some("vendor=value".into());
+    assert_eq!(
+        service
+            .handle_event(tonic::Request::new(invalid_trace))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
     );
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert_eq!(middleware_count.load(Ordering::SeqCst), 3);

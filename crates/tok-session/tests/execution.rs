@@ -13,7 +13,6 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
-use test_events::RegistryExt as _;
 use test_session::RegistryExt as _;
 use tok_core::service::Identity;
 use tok_events::{Envelope, Event, EventId, Input};
@@ -138,7 +137,10 @@ async fn one_layer_and_one_event_registration_serve_rpc_timer_local_and_encoded_
             },
         )))
         .unwrap();
-    registry.events_mut().enable_protobuf::<Value>().unwrap();
+    registry
+        .events_mut()
+        .enable_codec::<Value, _>(test_codec::Codec)
+        .unwrap();
     let payload = Payload {
         message_id: 1,
         body: Value { value: 7 }.encode_to_vec(),

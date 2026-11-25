@@ -192,7 +192,10 @@ impl proto::logic_rpc_server::LogicRpc for Service {
                 .map_err(|_| Status::invalid_argument("事件 ID 无效"))?,
             event_type: request.event_type,
             body: request.body,
-            trace_context: Default::default(),
+            trace_context: tok_events::TraceContext {
+                traceparent: request.traceparent,
+                tracestate: request.tracestate,
+            },
         };
         event
             .validate(1_048_576)
