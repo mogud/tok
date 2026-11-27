@@ -1,4 +1,7 @@
-//! 统一 Gateway 的传输接入契约，初期提供 TCP 监听适配。
+//! 统一 Gateway 的传输接入契约，默认提供 TCP 监听适配，启用 `tls` feature 后提供 TLS 接入包装。
+
+#[cfg(feature = "tls")]
+pub mod tls;
 
 use std::{future::Future, pin::Pin};
 use tokio::net::{TcpListener, TcpStream};
