@@ -21,18 +21,18 @@ use tok_execution::Request;
 use tok_gateway::{
     ErrorCode, Gateway, GatewayError, Result,
     codec::{FrameCodec, VERSION},
-    logic::{
-        self, Config, EventInput, Ingress, Reply, RequestInput, SessionHandle, SessionManager,
-        TimerInput,
-        session::{
-            Phase as SessionPhase,
-            extension::{self, Change},
-        },
-    },
+    logic::{self as gw_logic, Config, Ingress},
     protocol::{self, Frame, frame::Content},
 };
 use tok_infra::ownership::MemoryOwnership;
 use tok_lifecycle::{Builder, Init, InitFuture, task::Task};
+use tok_session::logic::{
+    self, EventInput, Reply, RequestInput, SessionHandle, SessionManager, TimerInput,
+    session::{
+        Phase as SessionPhase,
+        extension::{self, Change},
+    },
+};
 use tok_session::{
     LogicalMessage, MessageKind, TimerSpec, TimerUpdate, ownership::Store as OwnershipStore,
 };
@@ -132,8 +132,8 @@ impl Auth {
     fn authenticate(
         &self,
         credential: String,
-    ) -> tok_gateway::Result<logic::AuthenticatedIdentity> {
-        Ok(logic::AuthenticatedIdentity {
+    ) -> tok_gateway::Result<gw_logic::AuthenticatedIdentity> {
+        Ok(gw_logic::AuthenticatedIdentity {
             subject_id: credential,
         })
     }

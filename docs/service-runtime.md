@@ -474,7 +474,7 @@ SessionManager::deliver 接收 Request<Delivery>，当前消费范围约束本�
 
 SessionHandle::notify_request 继承当前范围；notify / submit / post_event 明确创建独立有限工作。回应发布是已完成业务的独立发布阶段，保留请求标记、受目标会话和发布预算限制，业务超时仍可回传错误；不重新执行已经结束的业务。补发不重复运行新下行链。
 
-GatewayRpcService 四个交接入口从 metadata 建立执行范围、安装目标 manager 能力并复用 Server 执行。prepare 的 budget_ms 被传入范围剩余预算进一步限制；快照回调接续该范围。协调端的 prepare / commit / complete 共享原接管期限并使用通用 gRPC 执行；取消补偿使用独立、有界范围，既有冻结/条件所有权转移/恢复和监督清理保持原语义。
+HandoffRpcService 四个交接入口从 metadata 建立执行范围、安装目标 manager 能力并复用 Server 执行。prepare 的 budget_ms 被传入范围剩余预算进一步限制；快照回调接续该范围。协调端的 prepare / commit / complete 共享原接管期限并使用通用 gRPC 执行；取消补偿使用独立、有界范围，既有冻结/条件所有权转移/恢复和监督清理保持原语义。
 
 Bus::publisher 提供 Service<Request<Message>>，tok-protobuf 的 NATS 扩展 publish_request 接收 Request<Envelope<E>>；从 Context.span 提取追踪，本地发布受原期限和取消约束。原生 publish / publish_event 保留为底层出口；订阅者消费仍独立建立本地能力与处理预算。不新增 broker 确认、业务重试或远端取消保证。
 

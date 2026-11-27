@@ -2,13 +2,12 @@
 
 use super::worker::Job;
 use crate::{ErrorCode, Result};
+use crate::{TimerSpec, TimerTrigger, TimerUpdate};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tok_session::TimerTrigger;
-use tok_session::{TimerSpec, TimerUpdate};
 use tokio::{
     sync::{Notify, mpsc},
     time::Instant,
@@ -90,13 +89,13 @@ impl Scheduler {
         &self,
         last_request_id: u64,
         timer_request_id: u64,
-    ) -> Result<tok_session::logic::rpc::protocol::internal::v1::ExecutionSnapshot> {
+    ) -> Result<crate::logic::rpc::protocol::internal::v1::ExecutionSnapshot> {
         let state = self.lock_state();
         if !state.paused || state.entries.values().any(|entry| entry.tick_pending) {
             return Err(ErrorCode::InvalidState.into());
         }
         Ok(
-            tok_session::logic::rpc::protocol::internal::v1::ExecutionSnapshot {
+            crate::logic::rpc::protocol::internal::v1::ExecutionSnapshot {
                 last_request_id,
                 timer_request_id,
                 event_request_id: 0,
@@ -105,18 +104,16 @@ impl Scheduler {
                     .entries
                     .values()
                     .map(
-                        |entry| tok_session::logic::rpc::protocol::internal::v1::ScheduledTimer {
+                        |entry| crate::logic::rpc::protocol::internal::v1::ScheduledTimer {
                             version: entry.version,
                             scheduled_at_ms: entry.scheduled_at_ms,
-                            spec: Some(
-                                tok_session::logic::rpc::protocol::internal::v1::TimerSpec {
-                                    timer_id: entry.spec.timer_id.clone(),
-                                    message_id: entry.spec.message_id,
-                                    body: entry.spec.body.clone(),
-                                    due_at_ms: entry.spec.due_at_ms,
-                                    interval_ms: entry.spec.interval_ms,
-                                },
-                            ),
+                            spec: Some(crate::logic::rpc::protocol::internal::v1::TimerSpec {
+                                timer_id: entry.spec.timer_id.clone(),
+                                message_id: entry.spec.message_id,
+                                body: entry.spec.body.clone(),
+                                due_at_ms: entry.spec.due_at_ms,
+                                interval_ms: entry.spec.interval_ms,
+                            }),
                         },
                     )
                     .collect(),
@@ -125,7 +122,7 @@ impl Scheduler {
     }
     pub(super) fn restore(
         &self,
-        snapshot: &tok_session::logic::rpc::protocol::internal::v1::ExecutionSnapshot,
+        snapshot: &crate::logic::rpc::protocol::internal::v1::ExecutionSnapshot,
     ) -> Result<()> {
         let specs = snapshot
             .timers

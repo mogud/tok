@@ -1,17 +1,18 @@
 //! session 内的 logic 执行契约与无自动重试的 RPC 适配。
 
-use crate::{ErrorCode, Result};
-use std::{future::Future, pin::Pin, sync::Arc};
-use tok_core::ServiceRouter;
-use tok_execution::Response;
-use tok_session::TimerTrigger;
-use tok_session::logic::rpc::CallContext;
-use tok_session::logic::rpc::{
+use crate::logic::rpc::CallContext;
+use crate::logic::rpc::{
     Client,
     protocol::internal::v1::Payload,
     tonic::{Code, Status},
 };
-use tok_session::{LogicalMessage, MessageKind, SessionIdentity, TimerSpec, TimerUpdate};
+use crate::{
+    ErrorCode, LogicalMessage, MessageKind, Result, SessionError, SessionIdentity, TimerSpec,
+    TimerTrigger, TimerUpdate,
+};
+use std::{future::Future, pin::Pin, sync::Arc};
+use tok_core::ServiceRouter;
+use tok_execution::Response;
 
 type Task<'a> = Pin<Box<dyn Future<Output = Result<Response<Reply>>> + Send + 'a>>;
 type EventTask<'a> =
@@ -103,7 +104,7 @@ pub struct RpcService {
 
 impl tower::Service<tok_execution::Request<super::Input>> for RpcService {
     type Response = Response<super::Output>;
-    type Error = crate::GatewayError;
+    type Error = SessionError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response>> + Send>>;
 
     fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
@@ -215,7 +216,7 @@ impl RpcService {
             let (response, response_extensions) = response.into_parts();
             let timers = response
                 .timers
-                .map(tok_session::logic::rpc::timer::decode_update)
+                .map(crate::logic::rpc::timer::decode_update)
                 .transpose()
                 .map_err(|_| ErrorCode::Internal)?;
             if let Some(error) = response.error {
@@ -297,7 +298,7 @@ impl RpcService {
             let (response, response_extensions) = response.into_parts();
             let timers = response
                 .timers
-                .map(tok_session::logic::rpc::timer::decode_update)
+                .map(crate::logic::rpc::timer::decode_update)
                 .transpose()
                 .map_err(|_| ErrorCode::Internal)?;
             if let Some(error) = response.error {

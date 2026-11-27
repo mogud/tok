@@ -19,7 +19,7 @@
 | [tok-message](../crates/tok-message/src/lib.rs) | 2026-11-23 | 已确认消息模型、本地注册与分发、可替换正文编解码、Tower 处理链和普通业务 gRPC 适配的设计；当前无需仅为其他潜在传输协议拆分 crate。本次为静态审查，未重新运行测试；同步编解码不能被执行超时抢占，分发入口就绪不代表目标处理器已就绪。该确认不包含独立 tok-protobuf 的整体审查。 |
 | [tok-protobuf](../crates/tok-protobuf/src/lib.rs) | 2026-11-23 | 已确认 prost 正文 codec、可选依赖及 `events`、`message`、`nats`、`session` 便捷适配的设计。`0d32691` 修正通用事件错误表述；后续 `c28675d` 新增 session 通知便捷适配；2026-11-27 随移除持久事件决策删除 `events::immediate` 与 JetStream 测试，统一使用 `encode` / `publication`。 |
 | [tok-infra](../crates/tok-infra/src/lib.rs) | 2026-11-23 | 已确认服务发现、路由、请求锁和 session 所有权实现的职责、模块与可选依赖；已修复发现记录及所有权租期边界。各 feature 独立检查、内存及真实 Redis 专项、门面与网关测试通过；不代表已覆盖所有并发、后端故障和 Redis 故障切换场景。 |
-| [tok-session](../crates/tok-session/src/lib.rs) | 2026-11-25 | 已确认逻辑会话契约、所有权与凭证边界、logic RPC、事件和 timer 处理链及 codec 适配；内部 RPC 调用者可信性依赖部署和认证组件，转发事件正文上限为 1 MiB。本次相关 crate 测试及文档测试通过；真实 NATS 专项在上一轮修复后通过，本轮未重新运行。 |
+| [tok-session](../crates/tok-session/src/lib.rs) | 2026-11-25 | 已确认逻辑会话契约、所有权与凭证边界、logic RPC、事件和 timer 处理链及 codec 适配；内部 RPC 调用者可信性依赖部署和认证组件，转发事件正文上限为 1 MiB。2026-11-27 将原位于 `tok-gateway` 的逻辑会话运行时（Manager/FIFO/Timer/Replay/Handoff/SignedResumeTokens/Pipeline/RpcService）整体下沉至 `tok-session` 并解耦 socket 依赖，待按新范围复核。 |
 
 ## 当前未独立确认
 
@@ -27,7 +27,7 @@
 
 | Crate | 当前职责与审查关注点 |
 | --- | --- |
-| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 通用服务运行时中的接入扩展，管理连接和 logic session，并支持事件处理扩展；重构后的整体边界尚未独立确认。 |
+| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 纯网关接入组件库（通用运行器、传输抽象、帧编解码、认证链及泛型异步流逻辑接入桥接）；2026-11-27 已将逻辑会话运行时下沉至 `tok-session`，整体边界待独立确认。 |
 | [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。

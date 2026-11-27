@@ -89,21 +89,18 @@ impl TopicMembership {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        codec::VERSION,
-        logic::{
-            Config,
-            session::{
-                channel::{Channel, Outbound},
-                state::Completion,
-                timer::Scheduler,
-            },
-        },
+    use crate::logic::{
+        Config, PROTOCOL_VERSION as VERSION,
         protocol::{self, Frame, frame::Content},
+        session::{
+            channel::{Channel, Outbound},
+            state::Completion,
+            timer::Scheduler,
+        },
     };
+    use crate::{SessionIdentity, ownership::Record as SessionOwnership};
     use std::sync::atomic::AtomicBool;
     use tok_core::Identity as SessionOwner;
-    use tok_session::{SessionIdentity, ownership::Record as SessionOwnership};
     use tokio::sync::{Notify, mpsc};
     use tokio_util::sync::CancellationToken;
 

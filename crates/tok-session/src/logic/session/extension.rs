@@ -1,9 +1,8 @@
 //! 会话作用域状态及生命周期观察；迁移必须显式定义快照格式。
 use super::SessionHandle;
-use crate::{ErrorCode, Result};
+use crate::{ErrorCode, Result, SessionIdentity};
 use tok_core::Extensions;
 use tok_execution::Request;
-use tok_session::SessionIdentity;
 
 /// 已完成的会话生命周期变化；连接代次供游戏过滤迟到观察。
 #[derive(Clone, Debug, PartialEq, Eq)]

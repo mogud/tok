@@ -405,3 +405,119 @@ async fn dropping_unstarted_gateway_closes_its_exported_scope() {
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
     assert!(!finished.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn generic_ingress_serves_non_tcp_duplex_stream() {
+    use tok_gateway::{
+        codec::{FrameCodec, VERSION},
+        logic::{AuthenticatedIdentity, Config, Ingress, auth},
+        protocol::{self, Frame, frame::Content},
+    };
+    use tok_infra::ownership::MemoryOwnership;
+    use tok_session::{
+        LogicalMessage, MessageKind,
+        logic::{Input, Output, Pipeline, Reply},
+    };
+
+    struct DuplexTransport(mpsc::Receiver<tokio::io::DuplexStream>);
+    impl GatewayTransport for DuplexTransport {
+        type Connection = tokio::io::DuplexStream;
+        fn accept(&mut self) -> AcceptTask<'_, Self::Connection> {
+            Box::pin(async move {
+                self.0
+                    .recv()
+                    .await
+                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed"))
+            })
+        }
+    }
+
+    let (tx, rx) = mpsc::channel(2);
+    let config = Config::default();
+    let owner = tok_core_identity();
+    let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
+    let auth = auth::Service::new(tower::service_fn(
+        |request: tok_execution::Request<String>| async move {
+            Ok::<_, tok_gateway::GatewayError>(tok_execution::Response::new(
+                AuthenticatedIdentity {
+                    subject_id: request.input,
+                },
+            ))
+        },
+    ));
+    let pipeline = Pipeline::from_service(tower::service_fn(
+        |request: tok_execution::Request<Input>| async move {
+            match request.input {
+                Input::Request(req) => Ok::<_, tok_gateway::GatewayError>(
+                    tok_execution::Response::new(Output::Request(Reply {
+                        response: Some(LogicalMessage {
+                            kind: MessageKind::Response,
+                            message_id: req.message.message_id + 100,
+                            request_id: req.message.request_id,
+                            server_seq: None,
+                            error_code: 0,
+                            body: req.message.body,
+                        }),
+                        timers: None,
+                    })),
+                ),
+                _ => Err(tok_gateway::ErrorCode::UnknownMessage.into()),
+            }
+        },
+    ));
+    let gateway = Gateway::new(owner.clone(), config.gateway_limits(), |handle| {
+        Ingress::<tokio::io::DuplexStream>::new(handle, config, owner, auth, ownership, pipeline)
+    })
+    .unwrap();
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(gateway.serve(DuplexTransport(rx), stop.clone()));
+
+    let (mut client, server_side) = tokio::io::duplex(4096);
+    tx.send(server_side).await.unwrap();
+    let codec = FrameCodec::new(4096, std::time::Duration::from_secs(2)).unwrap();
+    codec
+        .write(
+            &mut client,
+            &Frame {
+                version: VERSION,
+                content: Some(Content::Login(protocol::LoginRequest {
+                    request_id: 1,
+                    credential: "duplex-user".into(),
+                    resume_token: String::new(),
+                })),
+            },
+        )
+        .await
+        .unwrap();
+    let Some(Content::LoggedIn(login)) = codec.read(&mut client).await.unwrap().unwrap().content
+    else {
+        panic!("expected LoggedIn")
+    };
+    assert_eq!(login.error_code, 0);
+    assert_eq!(login.subject_id, "duplex-user");
+
+    codec
+        .write(
+            &mut client,
+            &Frame {
+                version: VERSION,
+                content: Some(Content::Request(protocol::BusinessRequest {
+                    request_id: 2,
+                    message_id: 7,
+                    body: b"ping".to_vec(),
+                })),
+            },
+        )
+        .await
+        .unwrap();
+    let Some(Content::Response(resp)) = codec.read(&mut client).await.unwrap().unwrap().content
+    else {
+        panic!("expected Response")
+    };
+    assert_eq!(resp.error_code, 0);
+    assert_eq!(resp.message_id, 107);
+    assert_eq!(resp.body, b"ping");
+
+    stop.cancel();
+    server.await.unwrap().unwrap();
+}

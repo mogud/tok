@@ -1,14 +1,18 @@
-//! 网关内部 RPC 入口，按网关服务名分发管理操作；由组装层绑定到受信内部端点。
+#![expect(
+    clippy::module_name_repetitions,
+    reason = "交接契约与服务保留 Handoff 前缀，跨模块导入时不与普通 RPC 服务混淆。"
+)]
+//! 逻辑会话跨节点交接的出站与入站 RPC 服务；由组装层绑定到受信内部端点。
 
-use crate::logic::{HandoffAction, SessionManager};
-use crate::{ErrorCode, Result};
+use super::session::{HandoffAction, SessionManager};
+use crate::logic::rpc::{
+    protocol::internal::v1 as proto,
+    tonic::{self, Request, Response, Status},
+};
+use crate::{ErrorCode, Result, SessionError};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
-};
-use tok_session::logic::rpc::{
-    protocol::internal::v1 as proto,
-    tonic::{self, Request, Response, Status},
 };
 use tower::ServiceExt;
 
@@ -238,14 +242,14 @@ pub struct HandoffInput {
     pub operation: HandoffOperation,
 }
 
-/// 网关内部 RPC 服务，复用按网关服务名登记的会话管理器；当前提供会话交接方法。
+/// 逻辑会话内部交接 RPC 服务，复用按服务名登记的会话管理器。
 #[derive(Clone)]
-pub struct GatewayRpcService {
+pub struct HandoffRpcService {
     logic_managers: Arc<Mutex<BTreeMap<String, SessionManager>>>,
     max_handoff_bytes: usize,
     handler: HandoffHandler,
 }
-impl GatewayRpcService {
+impl HandoffRpcService {
     /// 设置单次快照上限；RPC 额外预留有界信封空间。
     pub fn new(max_handoff_bytes: usize) -> Result<Self> {
         if !(65536..=134217728).contains(&max_handoff_bytes) {
@@ -317,7 +321,8 @@ impl GatewayRpcService {
         logic_managers.insert(name, manager);
         Ok(())
     }
-    pub(crate) fn unregister_logic(&self, manager: &SessionManager) -> Result<()> {
+    /// 撤销已登记的会话管理器。
+    pub fn unregister_logic(&self, manager: &SessionManager) -> Result<()> {
         let mut managers = self
             .logic_managers
             .lock()
@@ -343,16 +348,15 @@ impl GatewayRpcService {
         action: Option<HandoffAction>,
     ) -> std::result::Result<Response<proto::HandoffResponse>, Status> {
         let manager = self.logic_manager(&request.get_ref().source_service_name)?;
-        let gateway = manager.gateway();
-        let server = tok_grpc::Server::new(gateway.identity().clone())
+        let server = tok_grpc::Server::new(manager.owner().clone())
             .and_then(|server| {
                 server.with_execution(
                     std::time::Duration::from_millis(manager.handoff_budget_ms()),
-                    gateway.cancellation(),
+                    manager.cancellation(),
                     manager.extensions(),
                 )
             })
-            .map_err(|_| Status::internal("网关执行配置无效"))?;
+            .map_err(|_| Status::internal("会话交接执行配置无效"))?;
         let operation = match action {
             None => "gateway/prepare_handoff",
             Some(HandoffAction::Commit) => "gateway/commit_handoff",
@@ -402,7 +406,7 @@ impl GatewayRpcService {
             .ok_or_else(|| Status::unavailable("网关未就绪或不存在"))
     }
 }
-fn handoff_status(error: crate::GatewayError) -> Status {
+fn handoff_status(error: SessionError) -> Status {
     match error.code {
         ErrorCode::CapacityExceeded => Status::resource_exhausted("交接容量不足"),
         ErrorCode::InvalidRequest => Status::invalid_argument("交接参数无效"),
@@ -412,7 +416,7 @@ fn handoff_status(error: crate::GatewayError) -> Status {
     }
 }
 #[tonic::async_trait]
-impl proto::gateway_rpc_server::GatewayRpc for GatewayRpcService {
+impl proto::gateway_rpc_server::GatewayRpc for HandoffRpcService {
     async fn prepare_handoff(
         &self,
         request: Request<proto::HandoffRequest>,

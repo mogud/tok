@@ -1,10 +1,10 @@
 //! 逻辑会话的共享数据和执行完成信号。
 use super::{channel, timer, worker::Job};
+use crate::ownership::Record as SessionOwnership;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tok_session::ownership::Record as SessionOwnership;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -34,7 +34,7 @@ pub(super) struct SessionState {
     pub(super) downlink_gate: tokio::sync::Mutex<()>,
     pub(super) timers: Arc<timer::Scheduler>,
     pub(super) initial_execution:
-        Option<tok_session::logic::rpc::protocol::internal::v1::ExecutionSnapshot>,
+        Option<crate::logic::rpc::protocol::internal::v1::ExecutionSnapshot>,
     pub(super) ownership: SessionOwnership,
     pub(super) cancel: CancellationToken,
     pub(super) completion: Completion,

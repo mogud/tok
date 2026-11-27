@@ -13,7 +13,6 @@ tok-execution.workspace = true
 tok-lifecycle.workspace = true
 tower.workspace = true
 tok-events.workspace = true
-tok-grpc.workspace = true
 prost.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -21,16 +20,13 @@ serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 metrics.workspace = true
-uuid.workspace = true
-base64.workspace = true
-getrandom.workspace = true
-hmac.workspace = true
-sha2.workspace = true
 
 [dev-dependencies]
+tok-grpc.workspace = true
 tok-nats.workspace = true
 tok-infra = { workspace = true, features = ["ownership"] }
 tokio = { workspace = true, features = ["test-util"] }
+uuid.workspace = true
 
 [lints]
 workspace = true

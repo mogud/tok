@@ -47,12 +47,13 @@ pub fn application_with_locks(
             )?)
         }
     };
-    let gateway_rpc =
-        tok::gateway::rpc::GatewayRpcService::new(config.logic_gateway.max_handoff_bytes)?;
+    let gateway_rpc = tok::session::logic::handoff::HandoffRpcService::new(
+        config.logic_gateway.max_handoff_bytes,
+    )?;
     let tokens: Arc<dyn tok::session::credentials::ResumeTokenCodec> =
         Arc::new(match config.resume_token.clone() {
-            Some(keys) => tok::gateway::logic::resume_token::SignedResumeTokens::new(keys)?,
-            None => tok::gateway::logic::resume_token::SignedResumeTokens::ephemeral()?,
+            Some(keys) => tok::session::resume_token::SignedResumeTokens::new(keys)?,
+            None => tok::session::resume_token::SignedResumeTokens::ephemeral()?,
         });
     if config.logic_gateway.handoff_enabled
         && !config.services.iter().any(|service| {

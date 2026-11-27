@@ -5,10 +5,9 @@ use super::{
     state::SessionState,
     worker::{Job, RequestJob},
 };
-use crate::{ErrorCode, Result};
+use crate::{ErrorCode, LogicalMessage, MessageKind, Result, SessionIdentity};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tok_execution::{Request, Response};
-use tok_session::{LogicalMessage, MessageKind, SessionIdentity};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -19,27 +18,32 @@ pub type PendingResponse = Pin<Box<dyn Future<Output = Response<LogicalMessage>>
 #[derive(Clone)]
 pub struct SessionHandle(pub(super) Arc<SessionState>);
 
+/// 绑定特定连接代次的逻辑会话操作视图；供网关连接状态机驱动，不暴露给普通业务。
 #[derive(Clone)]
-// 绑定特定连接代次的 session 操作视图；异于不绑定连接的 SessionHandle。
-pub(in crate::logic) struct BoundSession {
+pub struct BoundSession {
     pub(super) session: SessionHandle,
     pub(super) binding: channel::Binding,
 }
 
 impl BoundSession {
-    pub(in crate::logic) fn cancellation(&self) -> CancellationToken {
+    /// 当前连接绑定的取消信号；顶号、恢复替换或会话关闭时触发。
+    pub fn cancellation(&self) -> CancellationToken {
         self.binding.cancellation.clone()
     }
-    pub(in crate::logic) fn detach(&self) {
+    /// 解除本代次连接绑定，是否保留会话由宽限期决定。
+    pub fn detach(&self) {
         self.session.0.channel.detach(&self.binding);
     }
-    pub(in crate::logic) fn close_session(&self) {
+    /// 关闭当前绑定对应的逻辑会话。
+    pub fn close_session(&self) {
         self.session.0.channel.close_bound_session(&self.binding);
     }
-    pub(in crate::logic) fn last_request_id(&self) -> Result<u64> {
+    /// 查询会话已准入的最大客户端请求序号。
+    pub fn last_request_id(&self) -> Result<u64> {
         self.session.0.channel.last_request_id()
     }
-    pub(in crate::logic) async fn submit(&self, request: LogicalMessage) -> Result<()> {
+    /// 经准入链提交一条客户端业务请求到会话 FIFO。
+    pub async fn submit(&self, request: LogicalMessage) -> Result<()> {
         self.session
             .0
             .channel
@@ -82,10 +86,12 @@ impl BoundSession {
             self.session.enqueue_request(request, None)
         })
     }
-    pub(in crate::logic) fn acknowledge(&self, seq: u64) -> Result<()> {
+    /// 提交客户端累计下行确认序号。
+    pub fn acknowledge(&self, seq: u64) -> Result<()> {
         self.session.0.channel.acknowledge(&self.binding, seq)
     }
-    pub(in crate::logic) async fn publish_response(
+    /// 为当前绑定会话发布一条业务回应（含框架拒绝错误回应）。
+    pub async fn publish_response(
         &self,
         response: LogicalMessage,
         request_message_id: u32,
@@ -300,7 +306,6 @@ impl SessionHandle {
         }
         scope.extensions_mut().extend(&self.0.extensions);
         if let Some(manager) = manager {
-            scope.extensions_mut().insert(manager.gateway());
             scope.extensions_mut().insert(manager);
         }
         scope.extensions_mut().insert(self.clone());
@@ -363,10 +368,8 @@ impl SessionHandle {
         self.closing();
     }
 
-    pub(in crate::logic) fn complete_login(
-        &self,
-        login: crate::protocol::Frame,
-    ) -> Result<BoundSession> {
+    /// 写出登录回应并激活初始连接绑定，返回绑定视图。
+    pub fn complete_login(&self, login: crate::logic::protocol::Frame) -> Result<BoundSession> {
         let binding = self.0.channel.complete_login(login)?;
         Ok(BoundSession {
             session: self.clone(),
@@ -374,7 +377,8 @@ impl SessionHandle {
         })
     }
 
-    pub(in crate::logic) fn resume_token(&self) -> &str {
+    /// 获取本会话签发的恢复凭证文本。
+    pub fn resume_token(&self) -> &str {
         &self.0.resume_token
     }
 

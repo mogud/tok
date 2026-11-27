@@ -20,6 +20,10 @@ pub trait GatewayTransport: Send {
 impl GatewayTransport for TcpListener {
     type Connection = TcpStream;
     fn accept(&mut self) -> AcceptTask<'_, TcpStream> {
-        Box::pin(async move { TcpListener::accept(self).await.map(|(stream, _)| stream) })
+        Box::pin(async move {
+            let (stream, _) = TcpListener::accept(self).await?;
+            stream.set_nodelay(true)?;
+            Ok(stream)
+        })
     }
 }

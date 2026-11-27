@@ -13,7 +13,12 @@ mod timer;
 mod topics;
 mod worker;
 
-pub(super) use handle::BoundSession;
+pub use channel::{Outbound, OutboundSender, ReplayPlan, error_response};
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "连接绑定视图保留 Session 后缀，跨模块导入时可与普通句柄区分。"
+)]
+pub use handle::BoundSession;
 pub(super) use handle::SessionHandle;
 pub use handle::{PendingResponse, SessionHandle as Handle};
 pub(crate) use handoff::HandoffAction;

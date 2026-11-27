@@ -8,7 +8,12 @@ use super::{
     timer,
     worker::{self, Job, renew_ownership},
 };
+use crate::logic::rpc::{
+    protocol::internal::v1 as proto,
+    tonic::{self, Status},
+};
 use crate::{ErrorCode, Result};
+use crate::{SessionIdentity, ownership::Record as SessionOwnership};
 use prost::Message;
 use std::{
     collections::BTreeMap,
@@ -16,11 +21,6 @@ use std::{
     time::Duration,
 };
 use tok_core::Identity as SessionOwner;
-use tok_session::logic::rpc::{
-    protocol::internal::v1 as proto,
-    tonic::{self, Status},
-};
-use tok_session::{SessionIdentity, ownership::Record as SessionOwnership};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
@@ -418,7 +418,7 @@ impl SessionManager {
     }
 }
 
-fn rpc_error(status: Status) -> crate::GatewayError {
+fn rpc_error(status: Status) -> crate::SessionError {
     match status.code() {
         tonic::Code::ResourceExhausted => ErrorCode::CapacityExceeded,
         tonic::Code::InvalidArgument => ErrorCode::InvalidRequest,
@@ -482,7 +482,7 @@ pub(super) async fn receive(
     .ok_or(ErrorCode::ResumeUnavailable)?;
     let client = match &manager.inner.handoff_service {
         Some(service) => service.clone(),
-        None => crate::rpc::HandoffService::grpc(Arc::new(
+        None => crate::logic::handoff::HandoffService::grpc(Arc::new(
             tok_grpc::Client::new(
                 Duration::from_millis(manager.inner.config.handoff_timeout_ms),
                 1,
@@ -491,7 +491,7 @@ pub(super) async fn receive(
         )),
     };
     let mut context = tok_execution::Context::new(
-        manager.gateway().identity().clone(),
+        manager.owner().clone(),
         "gateway/handoff",
         deadline.saturating_duration_since(Instant::now()),
         manager.inner.shutdown.child_token(),
@@ -737,7 +737,7 @@ pub(super) async fn receive(
         let binding = state.channel.rebind_connection(
             sender,
             ack,
-            crate::protocol::ResumeResponse {
+            crate::logic::protocol::ResumeResponse {
                 request_id,
                 error_code: 0,
                 subject_id: identity.subject_id.clone(),
@@ -777,7 +777,7 @@ pub(super) async fn receive(
 // 取消补偿在协调调用过期后仍须尽力通知，使用独立有限范围；原状态机监督负责最终兜底。
 fn compensation_scope(manager: &SessionManager) -> Result<tok_execution::Request<()>> {
     let context = tok_execution::Context::new(
-        manager.gateway().identity().clone(),
+        manager.owner().clone(),
         "gateway/cancel_handoff",
         Duration::from_millis(manager.inner.config.rpc_timeout_ms),
         tokio_util::sync::CancellationToken::new(),
@@ -787,7 +787,7 @@ fn compensation_scope(manager: &SessionManager) -> Result<tok_execution::Request
     Ok(context)
 }
 async fn remote_call(
-    client: &crate::rpc::HandoffService,
+    client: &crate::logic::handoff::HandoffService,
     target: &tok_core::ServiceDescriptor,
     context: tok_execution::Request<()>,
     request: proto::HandoffRequest,
@@ -795,13 +795,13 @@ async fn remote_call(
     limit: usize,
 ) -> std::result::Result<tok_execution::Response<proto::HandoffResponse>, Status> {
     let operation = match action {
-        None => crate::rpc::HandoffOperation::Prepare,
-        Some(HandoffAction::Commit) => crate::rpc::HandoffOperation::Commit,
-        Some(HandoffAction::Cancel) => crate::rpc::HandoffOperation::Cancel,
-        Some(HandoffAction::Complete) => crate::rpc::HandoffOperation::Complete,
+        None => crate::logic::handoff::HandoffOperation::Prepare,
+        Some(HandoffAction::Commit) => crate::logic::handoff::HandoffOperation::Commit,
+        Some(HandoffAction::Cancel) => crate::logic::handoff::HandoffOperation::Cancel,
+        Some(HandoffAction::Complete) => crate::logic::handoff::HandoffOperation::Complete,
     };
     client
-        .call(context.map(|()| crate::rpc::HandoffCall {
+        .call(context.map(|()| crate::logic::handoff::HandoffCall {
             target: target.clone(),
             request,
             operation,

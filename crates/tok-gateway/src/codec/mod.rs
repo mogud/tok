@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// 客户端协议的当前版本。
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = tok_session::logic::PROTOCOL_VERSION;
 
 /// 有长度上限和整帧期限的 TCP 编解码器，不能取消半帧读取后继续复用连接。
 #[derive(Debug, Clone)]

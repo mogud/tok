@@ -18,13 +18,14 @@ use tok_core::Identity as SessionOwner;
 use tok_gateway::{
     ErrorCode, Gateway,
     codec::{FrameCodec, VERSION},
-    logic::{AuthenticatedIdentity, Config, SessionManager},
+    logic::{AuthenticatedIdentity, Config},
     protocol::{self, Frame, frame::Content},
 };
 use tok_infra::ownership::MemoryOwnership;
 
 use tok_session::{
     LogicalMessage, MessageKind,
+    logic::SessionManager,
     ownership::{Record as SessionOwnership, Store as OwnershipStore},
 };
 use tokio::{
@@ -72,10 +73,10 @@ struct TestExecutor(Arc<Tracker>);
 impl Executor for TestExecutor {
     fn execute_event(
         &self,
-        input: tok_execution::Request<tok_gateway::logic::EventInput>,
+        input: tok_execution::Request<tok_session::logic::EventInput>,
     ) -> executor_support::EventTask<'_> {
         let context = input.context;
-        let tok_gateway::logic::EventInput {
+        let tok_session::logic::EventInput {
             identity,
             request_id,
             event,
@@ -85,7 +86,7 @@ impl Executor for TestExecutor {
             let reply = self
                 .execute_request(tok_execution::Request::new(
                     context,
-                    tok_gateway::logic::RequestInput {
+                    tok_session::logic::RequestInput {
                         identity,
                         message: LogicalMessage {
                             kind: MessageKind::Request,
@@ -104,9 +105,9 @@ impl Executor for TestExecutor {
 
     fn execute_request(
         &self,
-        input: tok_execution::Request<tok_gateway::logic::RequestInput>,
+        input: tok_execution::Request<tok_session::logic::RequestInput>,
     ) -> executor_support::Task<'_> {
-        let tok_gateway::logic::RequestInput {
+        let tok_session::logic::RequestInput {
             identity,
             message: request,
         } = input.input;
@@ -1509,11 +1510,11 @@ enum TestKind {
     Forward,
 }
 fn event_message(
-    target: tok_gateway::logic::events::Target,
+    target: tok_session::logic::events::Target,
     kind: TestKind,
     body: &[u8],
-) -> tok_gateway::logic::events::Delivery {
-    use tok_gateway::logic::events::{Action, Delivery};
+) -> tok_session::logic::events::Delivery {
+    use tok_session::logic::events::{Action, Delivery};
     Delivery {
         target,
         action: match kind {
@@ -1576,7 +1577,7 @@ impl tok_core::codec::Decode<PlainEvent> for PlainCodec {
 #[tokio::test]
 async fn built_in_event_handlers_accept_non_protobuf_codec() {
     use tok_events::{Handler, Outcome};
-    use tok_gateway::logic::events::{Target, forward, notify};
+    use tok_session::logic::events::{Target, forward, notify};
     let fixture = Fixture::new(config()).await;
     let mut client = fixture.connect().await;
     assert_eq!(client.login(1, "1").await.error_code, 0);
@@ -1611,8 +1612,8 @@ async fn built_in_event_handlers_accept_non_protobuf_codec() {
     );
     fixture.finish().await;
 }
-fn publication(delivery: tok_gateway::logic::events::Delivery) -> tok_events::Message {
-    use tok_gateway::logic::events::{Action, Target};
+fn publication(delivery: tok_session::logic::events::Delivery) -> tok_events::Message {
+    use tok_session::logic::events::{Action, Target};
     let (notify, body) = match delivery.action {
         Action::Notify { body, .. } => (true, body),
         Action::Forward(event) => (false, event.body.clone()),
@@ -1638,7 +1639,7 @@ fn game_subscriber(sessions: SessionManager) -> tok_events::Registry {
             let event = &request.input.event.payload;
             let sessions = sessions.clone();
             Box::pin(async move {
-                use tok_gateway::logic::events::Target;
+                use tok_session::logic::events::Target;
                 let target = if let Some(topic) = event.topic.clone() {
                     Target::Topic(topic)
                 } else if event.players.is_empty() {
@@ -1672,7 +1673,7 @@ async fn client_cannot_submit_server_events_or_send_notify_frames() {
     let mut client = fixture.connect().await;
     assert_eq!(client.login(1, "1").await.error_code, 0);
     let event = publication(event_message(
-        tok_gateway::logic::events::Target::All,
+        tok_session::logic::events::Target::All,
         TestKind::Forward,
         b"forged",
     ));
@@ -1710,7 +1711,7 @@ async fn events_share_request_fifo_have_independent_sequence_and_respect_queue_c
     client.request(2, 1, b"block").await;
     fixture.started.recv().await.unwrap();
     let message = event_message(
-        tok_gateway::logic::events::Target::Subjects(vec!["1".into(), "1".into()]),
+        tok_session::logic::events::Target::Subjects(vec!["1".into(), "1".into()]),
         TestKind::Forward,
         b"event",
     );
@@ -1774,7 +1775,7 @@ async fn broadcast_filters_topics_and_offline_sessions_without_executing_player(
         ErrorCode::CapacityExceeded
     );
     let message = event_message(
-        tok_gateway::logic::events::Target::Topic("guild:7".into()),
+        tok_session::logic::events::Target::Topic("guild:7".into()),
         TestKind::Broadcast,
         b"notice",
     );
@@ -1807,7 +1808,7 @@ async fn broadcast_filters_topics_and_offline_sessions_without_executing_player(
         0
     );
     let all = event_message(
-        tok_gateway::logic::events::Target::All,
+        tok_session::logic::events::Target::All,
         TestKind::Broadcast,
         b"all",
     );
@@ -1843,7 +1844,7 @@ async fn broadcast_filters_topics_and_offline_sessions_without_executing_player(
             .deliver(tok_execution::Request::new(
                 delivery_context(),
                 event_message(
-                    tok_gateway::logic::events::Target::Subjects(vec!["offline".into()]),
+                    tok_session::logic::events::Target::Subjects(vec!["offline".into()]),
                     TestKind::Forward,
                     b"skip"
                 )
@@ -1879,7 +1880,7 @@ async fn large_topic_delivery_yields_and_rechecks_membership_after_resuming() {
         clients.push(client);
     }
     let delivery = event_message(
-        tok_gateway::logic::events::Target::Topic("large".into()),
+        tok_session::logic::events::Target::Topic("large".into()),
         TestKind::Broadcast,
         b"batch",
     );
@@ -1919,7 +1920,7 @@ async fn topic_index_survives_resume_and_cleans_up_replaced_and_closed_sessions(
     );
     assert!(matches!(resumed.read().await, Content::Recovered(_)));
     let delivery = event_message(
-        tok_gateway::logic::events::Target::Topic("guild:7".into()),
+        tok_session::logic::events::Target::Topic("guild:7".into()),
         TestKind::Broadcast,
         b"notice",
     );
@@ -2014,7 +2015,7 @@ async fn nats_independent_gateways_route_all_players_topics_and_forward_to_their
         .await
         .unwrap();
     let all = event_message(
-        tok_gateway::logic::events::Target::All,
+        tok_session::logic::events::Target::All,
         TestKind::Broadcast,
         b"all",
     );
@@ -2026,7 +2027,7 @@ async fn nats_independent_gateways_route_all_players_topics_and_forward_to_their
         matches!(two.read().await,Content::Notify(notify) if notify.body==b"all" && notify.server_seq==1)
     );
     let topic = event_message(
-        tok_gateway::logic::events::Target::Topic("guild:7".into()),
+        tok_session::logic::events::Target::Topic("guild:7".into()),
         TestKind::Broadcast,
         b"topic",
     );
@@ -2035,7 +2036,7 @@ async fn nats_independent_gateways_route_all_players_topics_and_forward_to_their
         matches!(one.read().await,Content::Notify(notify) if notify.body==b"topic" && notify.server_seq==2)
     );
     let forward = event_message(
-        tok_gateway::logic::events::Target::Subjects(vec!["1".into(), "2".into()]),
+        tok_session::logic::events::Target::Subjects(vec!["1".into(), "2".into()]),
         TestKind::Forward,
         b"forward",
     );
@@ -2060,7 +2061,7 @@ async fn nats_independent_gateways_route_all_players_topics_and_forward_to_their
 #[tokio::test]
 async fn built_in_event_handlers_and_custom_components_compose_independently() {
     use tok_events::{Handler, Outcome, Subscriber};
-    use tok_gateway::logic::events::{Target, forward, notify};
+    use tok_session::logic::events::{Target, forward, notify};
     let fixture = Fixture::new(config()).await;
     let mut client = fixture.connect().await;
     assert_eq!(client.login(1, "1").await.error_code, 0);
@@ -2202,8 +2203,8 @@ fn tok_core_identity() -> tok_core::service::Identity {
 #[ignore = "需要真实 NATS；通过 just nats-test 显式运行"]
 async fn nats_independent_gateways_share_dynamic_topics_and_keep_fixed_interest_separate() {
     use tok_events::Topic;
-    use tok_gateway::logic::events::Target;
     use tok_nats::{Bus, Config as NatsConfig};
+    use tok_session::logic::events::Target;
     let config_nats = NatsConfig {
         url: std::env::var("TOK_TEST_NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".into()),
         namespace: format!("topics-{}", uuid::Uuid::new_v4()),

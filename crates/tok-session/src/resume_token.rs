@@ -1,16 +1,13 @@
 //! 使用固定共享密钥的 HMAC-SHA256 恢复凭证，验证路径不执行任何 I/O。
 
+use crate::SessionIdentity;
+use crate::credentials::{Error, Result, ResumeClaims, ResumeTokenCodec};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use prost::Message;
 use serde::Deserialize;
 use sha2::Sha256;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tok_session::credentials::{Error, Result};
-use tok_session::{
-    SessionIdentity,
-    credentials::{ResumeClaims, ResumeTokenCodec},
-};
 
 /// 接收的恢复凭证最大字节数，解码前校验，避免无界解析。
 pub const MAX_RESUME_TOKEN_BYTES: usize = 4096;

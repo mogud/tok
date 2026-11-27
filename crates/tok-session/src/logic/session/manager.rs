@@ -8,8 +8,10 @@ use super::{
     worker::{self, renew_ownership},
 };
 use crate::{
-    ErrorCode, Result,
-    logic::{Config, Pipeline},
+    ErrorCode, Result, SessionIdentity,
+    credentials::{ResumeClaims, ResumeTokenCodec},
+    logic::{Config, Pipeline, handoff::HandoffService},
+    ownership::Store as OwnershipStore,
 };
 use std::{
     collections::BTreeMap,
@@ -21,7 +23,6 @@ use std::{
 };
 use tok_core::Identity as SessionOwner;
 use tok_lifecycle::task;
-use tok_session::ownership::Store as OwnershipStore;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -39,10 +40,10 @@ struct Registry {
     process_instance_id: u128,
 }
 
-type TopicPolicy = dyn Fn(tok_execution::Request<tok_session::SessionIdentity>) -> Result<Vec<String>>
-    + Send
-    + Sync;
-pub(super) type HandoffSelector = dyn Fn(&[tok_core::ServiceDescriptor], &SessionOwner) -> Option<tok_core::ServiceDescriptor>
+type TopicPolicy =
+    dyn Fn(tok_execution::Request<SessionIdentity>) -> Result<Vec<String>> + Send + Sync;
+/// 从内部服务目录选择源节点端点的回调类型。
+pub type HandoffSelector = dyn Fn(&[tok_core::ServiceDescriptor], &SessionOwner) -> Option<tok_core::ServiceDescriptor>
     + Send
     + Sync;
 
@@ -62,7 +63,7 @@ pub(super) struct ManagerState {
     pub(super) activities: Arc<super::state::Activities>,
     pub(super) handoffs: Arc<handoff::Handoffs>,
     pub(super) gateway_directory: Option<Arc<dyn tok_core::ServiceDirectory>>,
-    pub(super) handoff_service: Option<crate::rpc::HandoffService>,
+    pub(super) handoff_service: Option<HandoffService>,
     pub(super) handoff_selector: Option<Arc<HandoffSelector>>,
     registry: Arc<Registry>,
     pub(super) subscriptions: Arc<subscriptions::Index>,
@@ -72,21 +73,24 @@ pub(super) struct ManagerState {
     pub(super) pipeline: Arc<crate::logic::Pipeline>,
     pub(super) extensions: tok_core::Extensions,
     pub(super) tasks: task::Handle,
-    pub(super) gateway: crate::Handle,
     pub(super) shutdown: CancellationToken,
-    resume_token_codec: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
+    resume_token_codec: Arc<dyn ResumeTokenCodec>,
 }
 
 impl SessionManager {
-    pub(crate) fn new(
+    /// 创建有界逻辑会话管理器；任务监督与作用域扩展由组装层或网关注入。
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
         config: Arc<Config>,
         owner: SessionOwner,
         ownership_store: Arc<dyn OwnershipStore>,
         pipeline: Pipeline,
-        resume_token_codec: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
-        gateway: crate::Handle,
+        resume_token_codec: Arc<dyn ResumeTokenCodec>,
+        tasks: task::Handle,
+        extensions: tok_core::Extensions,
         shutdown: CancellationToken,
     ) -> Result<Self> {
+        config.validate().map_err(|_| ErrorCode::InvalidRequest)?;
         Ok(Self {
             inner: Arc::new(ManagerState {
                 topic_policy: None,
@@ -111,17 +115,17 @@ impl SessionManager {
                 owner,
                 ownership_store,
                 pipeline: Arc::new(pipeline),
-                extensions: gateway.extensions().clone(),
-                tasks: gateway.tasks(),
-                gateway,
+                extensions,
+                tasks,
                 shutdown,
             }),
         })
     }
 
-    pub(in crate::logic) fn with_topic_policy<F>(mut self, policy: F) -> Self
+    /// 配置新登录会话的初始事件主题策略。
+    pub fn with_topic_policy<F>(mut self, policy: F) -> Self
     where
-        F: Fn(tok_execution::Request<tok_session::SessionIdentity>) -> Result<Vec<String>>
+        F: Fn(tok_execution::Request<SessionIdentity>) -> Result<Vec<String>>
             + Send
             + Sync
             + 'static,
@@ -129,7 +133,8 @@ impl SessionManager {
         Arc::make_mut(&mut self.inner).topic_policy = Some(Arc::new(policy));
         self
     }
-    pub(in crate::logic) fn bind_topic_interests(
+    /// 绑定跟随会话成员主题的动态兴趣组件，接入前仅允许安装一次。
+    pub fn bind_topic_interests(
         &self,
         pool: &tok_events::interest::Pool,
         components: Vec<String>,
@@ -150,14 +155,12 @@ impl SessionManager {
             .map_err(|_| ErrorCode::InvalidState.into())
     }
 
-    pub(in crate::logic) fn authenticate_resume_token(
-        &self,
-        token: &str,
-    ) -> Result<tok_session::credentials::ResumeClaims> {
+    /// 本地校验快速重登凭证，不访问网络或外部存储。
+    pub fn authenticate_resume_token(&self, token: &str) -> Result<ResumeClaims> {
         self.verify_resume_token(token)
     }
 
-    fn verify_resume_token(&self, token: &str) -> Result<tok_session::credentials::ResumeClaims> {
+    fn verify_resume_token(&self, token: &str) -> Result<ResumeClaims> {
         self.inner
             .resume_token_codec
             .verify(token)
@@ -166,15 +169,12 @@ impl SessionManager {
     }
 
     /// 注入纯本地签发与验证组件，启动接入前完成组装。
-    pub fn with_resume_token_codec(
-        mut self,
-        codec: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
-    ) -> Self {
+    pub fn with_resume_token_codec(mut self, codec: Arc<dyn ResumeTokenCodec>) -> Self {
         Arc::make_mut(&mut self.inner).resume_token_codec = codec;
         self
     }
 
-    /// 注入网关内部 RPC 的发现目录，由组装层配置。
+    /// 注入内部交接 RPC 的发现目录，由组装层配置。
     pub fn with_gateway_directory(
         mut self,
         directory: Arc<dyn tok_core::ServiceDirectory>,
@@ -182,17 +182,13 @@ impl SessionManager {
         Arc::make_mut(&mut self.inner).gateway_directory = Some(directory);
         self
     }
-    pub(in crate::logic) fn with_handoff_service(
-        mut self,
-        service: crate::rpc::HandoffService,
-    ) -> Self {
+    /// 注入交接出站 Tower 处理链。
+    pub fn with_handoff_service(mut self, service: HandoffService) -> Self {
         Arc::make_mut(&mut self.inner).handoff_service = Some(service);
         self
     }
-    pub(in crate::logic) fn with_handoff_selector(
-        mut self,
-        selector: Arc<HandoffSelector>,
-    ) -> Self {
+    /// 自定义源节点交接端点选择器。
+    pub fn with_handoff_selector(mut self, selector: Arc<HandoffSelector>) -> Self {
         Arc::make_mut(&mut self.inner).handoff_selector = Some(selector);
         self
     }
@@ -222,12 +218,12 @@ impl SessionManager {
         })
     }
     /// 等待停止以及已准入的协调工作和会话 future 释放，不得在自身会话中等待。
-    /// 网关 finish 的额外清理由 gateway().wait_finished() 观察。
     pub async fn wait_finished(&self) {
         self.inner.shutdown.cancelled().await;
         self.inner.activities.wait().await;
     }
-    pub(in crate::logic) fn with_session_extension(
+    /// 安装每会话扩展状态工厂与生命周期观察器。
+    pub fn with_session_extension(
         mut self,
         extension: Arc<dyn super::extension::Factory>,
     ) -> Result<Self> {
@@ -237,7 +233,7 @@ impl SessionManager {
     }
     pub(super) fn extension_scope(&self, operation: &str) -> Result<tok_execution::Request<()>> {
         let context = tok_execution::Context::new(
-            self.inner.gateway.identity().clone(),
+            self.inner.owner.clone(),
             operation,
             Duration::from_millis(self.inner.config.rpc_timeout_ms),
             self.inner.shutdown.child_token(),
@@ -245,11 +241,11 @@ impl SessionManager {
         .map_err(|_| ErrorCode::Internal)?;
         let mut scope = tok_execution::Request::new(context, ());
         scope.extensions_mut().extend(&self.inner.extensions);
-        scope.extensions_mut().insert(self.inner.gateway.clone());
         scope.extensions_mut().insert(self.clone());
         Ok(scope)
     }
-    pub(in crate::logic) fn with_pipeline(mut self, pipeline: crate::logic::Pipeline) -> Self {
+    /// 替换会话业务处理链，接入前完成安装。
+    pub fn with_pipeline(mut self, pipeline: crate::logic::Pipeline) -> Self {
         Arc::make_mut(&mut self.inner).pipeline = Arc::new(pipeline);
         self
     }
@@ -259,19 +255,15 @@ impl SessionManager {
     /// 主体管理器作用域的能力，与消息及事件的执行上下文共用。
     pub fn extensions(&self) -> tok_core::Extensions {
         let mut extensions = self.inner.extensions.clone();
-        extensions.insert(self.inner.gateway.clone());
         extensions.insert(self.clone());
         extensions
     }
-    pub(in crate::logic) fn with_extensions(mut self, extensions: tok_core::Extensions) -> Self {
+    /// 扩展主体管理器作用域能力，接入前完成安装。
+    pub fn with_extensions(mut self, extensions: tok_core::Extensions) -> Self {
         Arc::make_mut(&mut self.inner)
             .extensions
             .extend(&extensions);
         self
-    }
-    /// 当前主体接入所属网关，提供身份、容量与完整退出观察。
-    pub fn gateway(&self) -> crate::Handle {
-        self.inner.gateway.clone()
     }
     /// 当前可信所有者身份，不等于 logic 业务服务的 RPC 地址。
     pub fn owner(&self) -> &SessionOwner {
@@ -293,11 +285,8 @@ impl SessionManager {
     }
 
     // 凭证刷新复用已认证连接，不要求旧 token 仍有效；与顶号和交接串行协调。
-    pub(in crate::logic) async fn refresh_resume_token(
-        &self,
-        bound: &BoundSession,
-        request_id: u64,
-    ) -> Result<()> {
+    /// 在已认证在线连接上刷新恢复凭证，与顶号和交接串行协调。
+    pub async fn refresh_resume_token(&self, bound: &BoundSession, request_id: u64) -> Result<()> {
         let _activity = self.activity()?;
         let state = &bound.session.0;
         let slot = self
@@ -346,21 +335,24 @@ impl SessionManager {
                     Duration::from_millis(self.inner.config.resume_token_ttl_ms),
                 )
                 .map_err(|_| ErrorCode::Internal)?;
-            Ok(crate::protocol::Frame {
-                version: crate::codec::VERSION,
-                content: Some(crate::protocol::frame::Content::ResumeTokenRefreshed(
-                    crate::protocol::RefreshResumeTokenResponse {
-                        request_id,
-                        error_code: 0,
-                        resume_token: token,
-                        resume_token_ttl_ms: self.inner.config.resume_token_ttl_ms,
-                    },
-                )),
+            Ok(crate::logic::protocol::Frame {
+                version: crate::logic::PROTOCOL_VERSION,
+                content: Some(
+                    crate::logic::protocol::frame::Content::ResumeTokenRefreshed(
+                        crate::logic::protocol::RefreshResumeTokenResponse {
+                            request_id,
+                            error_code: 0,
+                            resume_token: token,
+                            resume_token_ttl_ms: self.inner.config.resume_token_ttl_ms,
+                        },
+                    ),
+                ),
             })
         })
     }
 
-    pub(in crate::logic) async fn resume_session(
+    /// 使用恢复凭证与已确认序号尝试同节点恢复或跨节点交接。
+    pub async fn resume_session(
         &self,
         token: &str,
         ack_seq: u64,
@@ -417,7 +409,7 @@ impl SessionManager {
         }
         session_state.channel.check_interests()?;
         let identity = &session_state.ownership.identity;
-        let response = crate::protocol::ResumeResponse {
+        let response = crate::logic::protocol::ResumeResponse {
             request_id,
             error_code: 0,
             subject_id: identity.subject_id.clone(),
@@ -515,11 +507,12 @@ impl SessionManager {
         Ok(slot)
     }
 
-    pub(crate) async fn create_session(
+    /// 为已认证主体创建或顶号重建逻辑会话，并准备初始连接下行通道。
+    pub async fn create_session(
         &self,
         subject_id: String,
         sender: OutboundSender,
-        previous: Option<tok_session::credentials::ResumeClaims>,
+        previous: Option<ResumeClaims>,
     ) -> Result<SessionHandle> {
         let _activity = self.activity()?;
         if subject_id.trim().is_empty() || self.inner.shutdown.is_cancelled() {
@@ -591,8 +584,8 @@ impl SessionManager {
             .await
             .map_err(|_| ErrorCode::Timeout)?
             .map_err(|error| match error {
-                tok_session::ownership::Error::Conflict => ErrorCode::SessionReplaced,
-                tok_session::ownership::Error::CapacityExceeded(_) => ErrorCode::CapacityExceeded,
+                crate::ownership::Error::Conflict => ErrorCode::SessionReplaced,
+                crate::ownership::Error::CapacityExceeded(_) => ErrorCode::CapacityExceeded,
                 _ => ErrorCode::Unavailable,
             })?;
         let resume_token = match self.inner.resume_token_codec.issue(
@@ -724,11 +717,13 @@ impl SessionManager {
         Ok(handle)
     }
 
-    pub(crate) fn close_all(&self) {
+    /// 停止新登录并关闭当前所有活动会话。
+    pub fn close_all(&self) {
         self.inner.shutdown.cancel();
     }
 
-    pub(crate) async fn release_all_ownership(&self) {
+    /// 在任务收束后条件释放当前所有会话的外部所有权租约。
+    pub async fn release_all_ownership(&self) {
         let records = self
             .inner
             .registry

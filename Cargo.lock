@@ -2106,13 +2106,9 @@ dependencies = [
 name = "tok-gateway"
 version = "0.1.0"
 dependencies = [
- "base64",
- "getrandom 0.4.3",
- "hmac",
  "metrics",
  "prost",
  "serde",
- "sha2",
  "thiserror",
  "tok-core",
  "tok-events",
@@ -2281,7 +2277,13 @@ dependencies = [
 name = "tok-session"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "getrandom 0.4.3",
+ "hmac",
+ "metrics",
  "prost",
+ "serde",
+ "sha2",
  "thiserror",
  "tok-core",
  "tok-events",
@@ -2296,6 +2298,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
