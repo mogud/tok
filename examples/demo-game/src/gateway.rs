@@ -37,7 +37,7 @@ pub struct PlayerIngressFactory {
     config: logic::Config,
     ownership: Arc<dyn OwnershipStore>,
     tokens: Option<Arc<dyn tok::session::credentials::ResumeTokenCodec>>,
-    gateway_rpc: Option<tok::gateway::rpc::GatewayRpcService>,
+    gateway_rpc: Option<tok::session::logic::handoff::HandoffRpcService>,
 }
 impl PlayerIngressFactory {
     /// 配置经验证的开发网关，注入内存或共享 Redis 所有权。
@@ -63,8 +63,11 @@ impl PlayerIngressFactory {
         self.tokens = Some(tokens);
         self
     }
-    /// 注入统一网关内部 RPC 服务，由初始化后的玩家接入登记管理器。
-    pub fn with_gateway_rpc(mut self, service: tok::gateway::rpc::GatewayRpcService) -> Self {
+    /// 注入统一交接内部 RPC 服务，由初始化后的玩家接入登记管理器。
+    pub fn with_gateway_rpc(
+        mut self,
+        service: tok::session::logic::handoff::HandoffRpcService,
+    ) -> Self {
         self.gateway_rpc = Some(service);
         self
     }
@@ -90,12 +93,12 @@ impl Factory for PlayerIngressFactory {
                 Duration::from_millis(config.rpc_timeout_ms),
                 64,
             )?);
-            let executor = logic::RpcService::new(
+            let executor = tok::session::logic::RpcService::new(
                 "player",
                 Arc::new(RendezvousRouter::new(Arc::clone(&binding.directory))),
                 tok::session::logic::rpc::Client::new(clients),
             )?;
-            let pipeline = logic::Pipeline::from_service(executor)
+            let pipeline = tok::session::logic::Pipeline::from_service(executor)
                 .with_admission_layer(middleware::Observe)
                 .with_request_layer(middleware::Observe)
                 .with_event_layer(middleware::Observe)
@@ -103,7 +106,7 @@ impl Factory for PlayerIngressFactory {
                 .with_downlink_layer(middleware::Observe);
             let tokens: Arc<dyn tok::session::credentials::ResumeTokenCodec> = match tokens {
                 Some(tokens) => tokens,
-                None => Arc::new(logic::resume_token::SignedResumeTokens::ephemeral()?),
+                None => Arc::new(tok::session::resume_token::SignedResumeTokens::ephemeral()?),
             };
             let limits = config.gateway_limits();
             let bus = match events {

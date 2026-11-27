@@ -14,16 +14,24 @@ tok-lifecycle.workspace = true
 tok-events.workspace = true
 tok-grpc.workspace = true
 tower.workspace = true
+prost.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+serde.workspace = true
 tracing.workspace = true
+metrics.workspace = true
 tok-proto.workspace = true
 tonic.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-prost.workspace = true
 tok-nats.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

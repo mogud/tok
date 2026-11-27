@@ -1,12 +1,9 @@
 //! 主体准入、执行与新下行使用共同 Tower 协议，调度与编解码仍由网关掌握。
 use super::{EventInput, Reply, RequestInput, TimerInput};
-use crate::{GatewayError, Result};
-#[cfg(test)]
-use std::sync::Arc;
+use crate::{LogicalMessage, Result, SessionError, TimerUpdate};
 use tok_execution::{Request, Response};
-use tok_session::{LogicalMessage, TimerUpdate};
 use tower::{Layer, Service, ServiceExt, util::BoxCloneSyncService};
-type Chain<I, O> = BoxCloneSyncService<Request<I>, Response<O>, GatewayError>;
+type Chain<I, O> = BoxCloneSyncService<Request<I>, Response<O>, SessionError>;
 
 /// 进入逻辑会话串行处理链的可信来源。
 pub enum Input {
@@ -50,7 +47,7 @@ impl Pipeline {
     /// 直接安装统一 Tower 业务处理链；框架继续负责来源隔离和 session 调度。
     pub fn from_service<S>(service: S) -> Self
     where
-        S: Service<Request<Input>, Response = Response<Output>, Error = GatewayError>
+        S: Service<Request<Input>, Response = Response<Output>, Error = SessionError>
             + Clone
             + Send
             + Sync
@@ -106,7 +103,7 @@ impl Pipeline {
         L::Service: Service<
                 Request<LogicalMessage>,
                 Response = Response<Request<LogicalMessage>>,
-                Error = GatewayError,
+                Error = SessionError,
             > + Clone
             + Send
             + Sync
@@ -120,7 +117,7 @@ impl Pipeline {
     pub fn with_request_layer<L>(mut self, layer: L) -> Self
     where
         L: Layer<Chain<RequestInput, Reply>>,
-        L::Service: Service<Request<RequestInput>, Response = Response<Reply>, Error = GatewayError>
+        L::Service: Service<Request<RequestInput>, Response = Response<Reply>, Error = SessionError>
             + Clone
             + Send
             + Sync
@@ -137,7 +134,7 @@ impl Pipeline {
         L::Service: Service<
                 Request<EventInput>,
                 Response = Response<Option<TimerUpdate>>,
-                Error = GatewayError,
+                Error = SessionError,
             > + Clone
             + Send
             + Sync
@@ -151,7 +148,7 @@ impl Pipeline {
     pub fn with_timer_layer<L>(mut self, layer: L) -> Self
     where
         L: Layer<Chain<TimerInput, TimerReply>>,
-        L::Service: Service<Request<TimerInput>, Response = Response<TimerReply>, Error = GatewayError>
+        L::Service: Service<Request<TimerInput>, Response = Response<TimerReply>, Error = SessionError>
             + Clone
             + Send
             + Sync
@@ -168,7 +165,7 @@ impl Pipeline {
         L::Service: Service<
                 Request<LogicalMessage>,
                 Response = Response<LogicalMessage>,
-                Error = GatewayError,
+                Error = SessionError,
             > + Clone
             + Send
             + Sync
@@ -211,24 +208,20 @@ impl Pipeline {
 }
 
 #[cfg(test)]
-pub(crate) fn test_pipeline() -> Arc<Pipeline> {
-    struct Reject;
-    impl crate::logic::test_executor::Executor for Reject {
-        fn execute_request(
-            &self,
-            _: Request<RequestInput>,
-        ) -> crate::logic::test_executor::Task<'_> {
-            Box::pin(async { Err(crate::ErrorCode::UnknownMessage.into()) })
-        }
-    }
-    Arc::new(crate::logic::test_executor::pipeline(Arc::new(Reject)))
+pub(crate) fn test_pipeline() -> std::sync::Arc<Pipeline> {
+    std::sync::Arc::new(Pipeline::from_service(tower::service_fn(
+        |_: Request<Input>| async { Err(crate::ErrorCode::UnknownMessage.into()) },
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
@@ -236,7 +229,7 @@ mod tests {
     struct NeverReady(Arc<AtomicUsize>);
     impl tower::Service<Request<Input>> for NeverReady {
         type Response = Response<Output>;
-        type Error = GatewayError;
+        type Error = SessionError;
         type Future = std::future::Ready<Result<Self::Response>>;
         fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<()>> {
             std::task::Poll::Pending
@@ -262,7 +255,7 @@ mod tests {
         )
         .unwrap();
         let message = LogicalMessage {
-            kind: tok_session::MessageKind::Request,
+            kind: crate::MessageKind::Request,
             message_id: 1,
             request_id: 1,
             server_seq: None,
@@ -305,8 +298,8 @@ mod tests {
             input,
         )
     }
-    fn identity() -> tok_session::SessionIdentity {
-        tok_session::SessionIdentity {
+    fn identity() -> crate::SessionIdentity {
+        crate::SessionIdentity {
             subject_id: "subject".into(),
             session_id: "session".into(),
             epoch: 1,
@@ -332,12 +325,12 @@ mod tests {
                         error_code: None,
                     }),
                 };
-                Ok::<_, GatewayError>(Response::new(output))
+                Ok::<_, SessionError>(Response::new(output))
             }
         });
         let pipeline = Pipeline::from_service(service);
         let message = LogicalMessage {
-            kind: tok_session::MessageKind::Request,
+            kind: crate::MessageKind::Request,
             message_id: 1,
             request_id: 1,
             server_seq: None,
@@ -370,14 +363,14 @@ mod tests {
                 .await
                 .is_ok()
         );
-        let spec = tok_session::TimerSpec {
+        let spec = crate::TimerSpec {
             timer_id: "timer".into(),
             message_id: 1,
             body: vec![],
             due_at_ms: 1,
             interval_ms: None,
         };
-        let trigger = tok_session::TimerTrigger {
+        let trigger = crate::TimerTrigger {
             timer_id: "timer".into(),
             scheduled_at_ms: 1,
             fired_at_ms: 1,
@@ -395,10 +388,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         let invalid = Pipeline::from_service(tower::service_fn(|_: Request<Input>| async {
-            Ok::<_, GatewayError>(Response::new(Output::Event(None)))
+            Ok::<_, SessionError>(Response::new(Output::Event(None)))
         }));
         let message = LogicalMessage {
-            kind: tok_session::MessageKind::Request,
+            kind: crate::MessageKind::Request,
             message_id: 1,
             request_id: 1,
             server_seq: None,

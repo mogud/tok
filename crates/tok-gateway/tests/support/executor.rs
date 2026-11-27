@@ -1,7 +1,7 @@
 //! 测试专用的借用式处理器适配；生产入口直接安装 Tower Service。
 use std::{future::Future, pin::Pin, sync::Arc};
 use tok_execution::{Request, Response};
-use tok_gateway::{
+use tok_session::{
     Result,
     logic::{self, EventInput, Input, Output, Reply, RequestInput, TimerInput},
 };
@@ -13,10 +13,10 @@ pub type EventTask<'a> =
 pub trait Executor: Send + Sync + 'static {
     fn execute_request(&self, request: Request<RequestInput>) -> Task<'_>;
     fn execute_event(&self, _: Request<EventInput>) -> EventTask<'_> {
-        Box::pin(async { Err(tok_gateway::ErrorCode::UnknownMessage.into()) })
+        Box::pin(async { Err(tok_session::ErrorCode::UnknownMessage.into()) })
     }
     fn execute_timer(&self, _: Request<TimerInput>) -> Task<'_> {
-        Box::pin(async { Err(tok_gateway::ErrorCode::UnknownMessage.into()) })
+        Box::pin(async { Err(tok_session::ErrorCode::UnknownMessage.into()) })
     }
 }
 

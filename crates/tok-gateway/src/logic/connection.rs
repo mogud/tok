@@ -1,24 +1,24 @@
-//! Logic 接入的 TCP 协议处理、登录认证与主体 session 绑定。
+//! Logic 接入的帧协议处理、登录认证与主体 session 绑定，适用于任意异步字节流。
 
 use super::ingress::MAX_CREDENTIAL_BYTES;
-use super::session::BoundSession;
 use crate::{
     ErrorCode, GatewayError, Result,
     codec::{FrameCodec, VERSION},
-    logic::{
-        AuthenticatedIdentity, Config, SessionManager,
-        session::channel::{self, Outbound, OutboundSender},
-    },
+    logic::{AuthenticatedIdentity, Config},
     protocol::{self, Frame, frame::Content},
 };
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tok_session::logic::{
+    SessionManager,
+    session::{self, BoundSession, Outbound, OutboundSender},
+};
 use tok_session::{LogicalMessage, MessageKind};
 use tokio::{
-    net::TcpStream,
-    sync::{mpsc, oneshot},
+    io::{AsyncRead, AsyncWrite},
+    sync::{Mutex as AsyncMutex, mpsc, oneshot},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -40,23 +40,28 @@ impl Drop for ConnectionGuard {
     }
 }
 
-pub(super) async fn serve_connection(
-    stream: TcpStream,
+pub(super) async fn serve_connection<S>(
+    stream: S,
     config: Arc<Config>,
     codec: FrameCodec,
     authenticator: super::auth::Service,
     sessions: SessionManager,
     shutdown: CancellationToken,
-) -> Result<()> {
-    stream.set_nodelay(true).map_err(|_| ErrorCode::Internal)?;
-    let (mut reader, mut writer) = stream.into_split();
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, writer) = tokio::io::split(stream);
+    let writer = Arc::new(AsyncMutex::new(writer));
     let (sender, mut outgoing) = mpsc::channel(config.outbound_capacity);
     let binding = Arc::new(ConnectionGuard::default());
     let writing = async {
         while let Some(channel) = outgoing.recv().await {
             match channel {
                 Outbound::Frame(frame, written) => {
-                    codec.write(&mut writer, &frame).await?;
+                    let mut guard = writer.lock().await;
+                    codec.write(&mut *guard, &frame).await?;
+                    drop(guard);
                     if let Some(written) = written {
                         #[expect(
                             clippy::let_underscore_must_use,
@@ -65,20 +70,45 @@ pub(super) async fn serve_connection(
                         let _ = written.send(());
                     }
                 }
-                Outbound::Encoded(body) => codec.write_body(&mut writer, &body).await?,
+                Outbound::Encoded(body) => {
+                    let mut guard = writer.lock().await;
+                    codec.write_body(&mut *guard, &body).await?;
+                }
                 Outbound::Replay(recovery) => {
+                    let w1 = Arc::clone(&writer);
+                    let w2 = Arc::clone(&writer);
+                    let c1 = codec.clone();
+                    let c2 = codec.clone();
                     let result = tokio::time::timeout(
                         Duration::from_millis(config.io_timeout_ms),
-                        recovery.write_to(&codec, &mut writer),
+                        recovery.execute(
+                            move |frame| {
+                                let w = Arc::clone(&w1);
+                                let c = c1.clone();
+                                async move {
+                                    let mut guard = w.lock().await;
+                                    c.write(&mut *guard, &frame).await
+                                }
+                            },
+                            move |body| {
+                                let w = Arc::clone(&w2);
+                                let c = c2.clone();
+                                async move {
+                                    let mut guard = w.lock().await;
+                                    c.write_body(&mut *guard, &body).await
+                                }
+                            },
+                        ),
                     )
                     .await
                     .map_err(|_| GatewayError::from(ErrorCode::Timeout))
                     .and_then(|result| result);
                     if let Err(error) = result {
                         if error.code == ErrorCode::ResumeUnavailable {
+                            let mut guard = writer.lock().await;
                             codec
                                 .write(
-                                    &mut writer,
+                                    &mut *guard,
                                     &Frame {
                                         version: VERSION,
                                         content: Some(Content::Error(protocol::ControlError {
@@ -143,8 +173,8 @@ async fn send_error(sender: &OutboundSender, code: ErrorCode, timeout: Duration)
     }
 }
 
-async fn handle_frames(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+async fn handle_frames<R: AsyncRead + Unpin>(
+    reader: &mut R,
     config: &Config,
     codec: &FrameCodec,
     authenticator: super::auth::Service,
@@ -192,7 +222,7 @@ async fn handle_frames(
                     || (!login.resume_token.is_empty()
                         && (!login.credential.is_empty()
                             || login.resume_token.len()
-                                > super::resume_token::MAX_RESUME_TOKEN_BYTES))
+                                > tok_session::resume_token::MAX_RESUME_TOKEN_BYTES))
                 {
                     Some(ErrorCode::AuthenticationFailed)
                 } else {
@@ -214,10 +244,10 @@ async fn handle_frames(
                         })
                 } else {
                     let context = tok_execution::Context::new(
-                        sessions.gateway().identity().clone(),
+                        sessions.owner().clone(),
                         "gateway/authenticate",
                         Duration::from_millis(config.auth_timeout_ms),
-                        sessions.gateway().cancellation().child_token(),
+                        sessions.cancellation().child_token(),
                     )
                     .map_err(|_| ErrorCode::Internal)?;
                     let request = tok_execution::Request::new(context, login.credential)
@@ -385,7 +415,7 @@ async fn handle_frames(
                     if let Some(session) = &session {
                         session
                             .publish_response(
-                                channel::error_response(&request, error.code),
+                                session::error_response(&request, error.code),
                                 request.message_id,
                             )
                             .await?;

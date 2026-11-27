@@ -64,8 +64,11 @@ use std::time::Duration;
 use tok::{
     core::Identity,
     infra::ownership::MemoryOwnership,
-    gateway::logic::resume_token::SignedResumeTokens,
-    session::{credentials::ResumeTokenCodec, ownership::Store},
+    session::{
+        credentials::ResumeTokenCodec,
+        ownership::Store,
+        resume_token::SignedResumeTokens,
+    },
 };
 
 # #[tokio::main]
@@ -161,7 +164,7 @@ Context 不固定调用来源。入口适配器通过 Extensions 提供自己的
 | --- | --- |
 | 消息 RPC | 普通调用使用 [`message::rpc::CallContext`]，玩家调用使用 [`session::logic::rpc::CallContext`]；timer 调用另有 [`session::TimerTrigger`] |
 | 事件分发 | [`events::EventId`]、[`events::Topic`]；编码接收另保留 `Arc<events::Message>` |
-| 玩家请求准入与执行 | [`gateway::logic::ClientRequest`]，只含 request_id / message_id |
+| 玩家请求准入与执行 | [`session::logic::ClientRequest`]，只含 request_id / message_id |
 | session 事件与 timer 执行 | 事件头及原始 `Arc<Message>`，或既有 TimerTrigger |
 
 事件 Registry 派生子上下文，使用当前事件的 ID / topic 覆盖继承值，不改变父上下文；本地派生事件清除继承的原始编码消息。其余适用扩展由注册表显式克隆到派生 Request，因此 RPC 关联信息与事件头可以共存。这些值用于中间件观察，不构成认证或分发权限；请求、事件和 timer 仍由各自协议入口及分发表隔离。
@@ -1089,7 +1092,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 游戏通过 [`gateway::logic::auth::Service`] 返回规范化的可信玩家 ID，同一玩家的凭据别名必须归一到相同 ID。
 `gateway::Gateway::logic` 注入认证器、[`session::ownership::Store`] 和
-[`gateway::logic::Pipeline`]；[`gateway::logic::RpcService`] 可组合
+[`session::logic::Pipeline`]；[`session::logic::RpcService`] 可组合
 [`infra::routing::RendezvousRouter`] 与 [`session::logic::rpc::Client`] 调用 player 服务，后者复用共享 Client。
 网关工厂先绑定 TCP 监听，再把监听及服务退出 token 交给 `serve` 的受监督任务。
 客户端正文不提供 session 身份；示例 player 从可信的调用上下文读取玩家 ID。
@@ -1141,10 +1144,10 @@ resume_token_ttl_ms = 3600000
 ```
 
 同一玩家的业务请求顺序执行，不同玩家可以并发。队列满立即返回错误，RPC 超时不重试。
-通过 `gateway.ingress().sessions()` 获取 [`gateway::logic::SessionManager`]，可查询当前
-[`gateway::logic::SessionHandle`]；`notify` 与响应共用有界下行队列，不调用 player。
+通过 `gateway.ingress().sessions()` 获取 [`session::logic::SessionManager`]，可查询当前
+[`session::logic::SessionHandle`]；`notify` 与响应共用有界下行队列，不调用 player。
 下行队列满会断开慢连接并进入宽限期，后续消息继续进入有界缓存。框架错误见 [`gateway::ErrorCode`]，业务响应的非零错误码保留原值，
-游戏可通过 [`gateway::logic::RpcErrorMapper`] 自定义 tonic 状态映射。
+游戏可通过 [`session::logic::RpcErrorMapper`] 自定义 tonic 状态映射。
 
 重复登录使用新连接：先关闭旧入口，等待当前执行结束或达到执行期限，再条件释放所有权并建立新的 session_id 和 epoch。
 旧队列不再执行，外部网关持有的所有权直接拒绝。连接断开后默认保留 session 30 秒，期间继续 timer 与续租；到期收束在途执行并条件释放所有权。显式关闭、非法协议、所有权失效和网关退出仍终止 session。
@@ -1174,8 +1177,8 @@ ACK 不使用 `request_id`，不进入 player 队列，不触发 RPC。零值、
 这些值均须为正；默认 30 秒、256 条、4 MiB 是开发参数，单会话上限并非整个网关内存预算。
 合法 ACK 释放已确认记录；过期记录在发布、ACK 或缓存查询时清理，重读快照不延长原始保留时间。
 
-[`gateway::logic::SessionHandle::replay_after`] 查询给定确认位置之后的完整缓存，返回
-[`gateway::logic::ReplayBatch`]，其 `through_seq` 是查询时的最大序号，`frames` 是按序编码正文。
+[`session::logic::SessionHandle::replay_after`] 查询给定确认位置之后的完整缓存，返回
+[`session::logic::ReplayBatch`]，其 `through_seq` 是查询时的最大序号，`frames` 是按序编码正文。
 范围有缺口或位置越界返回 `None`；已确认释放的字节不能再从更早位置查询，关闭后返回 `SessionClosed`。
 查询不发送、不确认消息；调用方持有快照会延长对应字节的生命期，应及时释放。
 `try_request` 的独立回应只交给调用方，仍无下行序号，也不自动写入客户端缓存。
@@ -1185,7 +1188,7 @@ ACK 不使用 `request_id`，不进入 player 队列，不触发 RPC。零值、
 成功登录的 `LoginResponse` 包含 `resume_token` 和 `resume_token_ttl_ms`。
 凭证由 HMAC-SHA256 认证，载荷包含玩家、原 session、签发和过期时刻；客户端原样保存，不假定固定长度。
 [`session::credentials::ResumeTokenCodec`] 是同步的本地签发/验签契约，不访问 Redis 或其他网络来源。
-[`gateway::logic::resume_token::SignedResumeTokens`] 使用启动时加载的共享密钥签发和验证。
+[`session::resume_token::SignedResumeTokens`] 使用启动时加载的共享密钥签发和验证。
 默认生成进程临时密钥，重启后旧 token 无法验证；配置相同共享密钥后各网关可独立验证，不共享凭证表。
 凭证默认有效 1 小时，宽限期默认 30 秒，两者独立；恢复、交接及验签不刷新原过期时刻。
 
@@ -1257,7 +1260,7 @@ clock_skew_ms = 5000
 每个节点配置名为 `gateway-rpc` 的网关内部 gRPC 服务；`gateway_rpc_service_name` 可覆盖发现名称。
 自定义组装先通过 [`gateway::logic::Ingress::with_resume_token_codec`] 注入本地 codec，
 再通过 [`gateway::logic::Ingress::with_gateway_rpc`] 注入目录并向
-[`gateway::rpc::GatewayRpcService`] 登记会话管理器；内部服务交给 [`grpc::Listener::add_service`]。
+[`session::logic::handoff::HandoffRpcService`] 登记会话管理器；内部服务交给 [`grpc::Listener::add_service`]。
 统一入口当前提供 PrepareHandoff、CommitHandoff、CancelHandoff、CompleteHandoff，未来网关管理 RPC 在同一服务扩展。
 登记不受 handoff_enabled 限制，交接关闭时由具体交接操作拒绝；不会为每组方法重复登记管理器。
 普通 credential 登录仍不能直接抢占远端活动租约；恢复交接由旧网关协作完成。
@@ -1345,7 +1348,7 @@ session 建立时对齐 UTC 与单调时钟，此后按同一基准等待，墙�
 周期错过的时刻不逐次追赶，完成后按原基准计算下一个未来时刻；一次性 timer 触发后移除。
 timer 失败或超时只记录本次失败，不重试；周期的后续触发独立进行。
 
-自定义 Tower Service 接收 `Request<gateway::logic::Input>`，按来源返回相应的 `gateway::logic::Output`；请求结果使用 [`gateway::logic::Reply`]。
+自定义 Tower Service 接收 `Request<gateway::logic::Input>`，按来源返回相应的 `gateway::logic::Output`；请求结果使用 [`session::logic::Reply`]。
 timer 的关联序号由 session 独立生成，不消耗客户端 request_id；计时结果可继续返回更新，不产生客户端回应。
 示例 `START_PRODUCTION` 发起生产，由服务端安装一次性 timer；内部 `FINISH_PRODUCTION` 按固定规则更新玩家状态。
 请求中没有 timer 配置或产出参数，`just client-smoke` 验证完整 TCP 与 RPC 链路。
@@ -1549,15 +1552,15 @@ handler 有有限等待期限，退出或超时会取消在途 future，已产�
 共同事件上下文和 gateway/session 处理链已接通；固定订阅可直接组装，动态主题通过 interest::Pool 与所选组件绑定，处理者使用相同 Registry。
 
 [`events::Subscriber`] 将 Handler 与可选 group 组合为独立订阅组件；同一网关可安装多个组件，各自选择类型、消费组和处理行为。
-[`gateway::logic::events::forward`] 提供基本的玩家转发处理者，游戏从完整 Envelope 的 topic 或正文选择 Target，原始事件进入 session FIFO。
-[`gateway::logic::events::notify`] 提供广播通知处理者，游戏负责选择 Target 和通知正文，并指定客户端消息 ID。
+[`session::logic::events::forward`] 提供基本的玩家转发处理者，游戏从完整 Envelope 的 topic 或正文选择 Target，原始事件进入 session FIFO。
+[`session::logic::events::notify`] 提供广播通知处理者，游戏负责选择 Target 和通知正文，并指定客户端消息 ID。
 这两个内置处理者返回 Registry，可交给 Subscriber 组装；自定义 Registry 或 Handler 使用同一抽象，没有固定的组件种类枚举。
 示例将玩家转发与通知分别组装为两个组件；None 只是该示例本地筛选方式的选择，不是网关限制。
 
 事件订阅由游戏服务工厂组装。取得 Gateway::tasks()，显式预留后台任务容量，再把 subscription.run(stop) 交给该运行时监督。
 Ingress 不依赖 NATS，也不限制只能安装一个事件消费任务；可在 `serve` 前确认订阅并提交任务。发布/订阅连接的关闭由持有者负责。
 用 ingress.sessions() 捕获会话目录并注册游戏处理者；普通服务则通过 `Init.service.tasks().launch` 提交同一个消费 future。
-处理函数可执行自定义网关操作，也可创建 [`gateway::logic::events::Delivery`] 交给 SessionManager::deliver：
+处理函数可执行自定义网关操作，也可创建 [`session::logic::events::Delivery`] 交给 SessionManager::deliver：
 
 - `Action::Notify { message_id, body }`：显式转换为客户端协议通知，不执行 player；成功准入后沿 server_seq 进入补发缓存。
 - `Action::Forward(payload)`：服务器事件排入 session 原有 FIFO，与请求和 timer 串行；不产生客户端 Response。
@@ -1572,7 +1575,7 @@ Ingress 不依赖 NATS，也不限制只能安装一个事件消费任务；可�
 索引保存弱引用及完整会话身份，加入/退出与会话状态在同一锁下更新；关闭或析构清理，恢复保留，交接重建，旧代次清理不影响新代次。
 取消分发 future 不回滚已准入目标；让出调度期间发生退出、关闭或冻结，后续目标会重新检查。
 
-需要会话内定制处理时，安装自己的 Tower Service 或 Layer，按 `gateway::logic::Input` 来源处理，并可将其他来源委托给 `RpcService`。
+需要会话内定制处理时，安装自己的 Tower Service 或 Layer，按 `session::logic::Input` 来源处理，并可将其他来源委托给 `RpcService`。
 事件仍先进入会话 FIFO，续租并检查所有权后执行；默认 RPC 适配调用 LogicRpc.HandleEvent，返回独立 EventResponse（序号、错误、timer 更新），类型上没有客户端 payload。
 [`protobuf::session::EventRegistryExt::register_event`] 与普通请求、timer 表隔离，首次注册事件时安装解码器；同类型后续处理者使用 `HandlerRegistry::register_event_handler` 追加，不替换解码器。注册器通过 `into_service` 提供统一 Tower 入口，事件路由通过同一事件 Registry 安装 Layer。每个处理者的 timer 更新返回后立即校验；无效时停止后续处理者，已有业务副作用不回滚。有效更新按注册顺序合并，最终容量由 session 调度器校验。
 GatewayIngress、事件处理链、SessionManager API 和业务 Service 分别覆盖接入、网关事件编排、会话筛选和串行执行扩展。
@@ -1622,7 +1625,7 @@ Pool 不创建自己的运行循环；调用方必须持续驱动所传任务范
 
 ```rust,no_run
 use std::sync::Arc;
-use tok::{events::{self, Event, Topic, TopicFilter}, gateway::logic::{Ingress, events::{Target, notify}}};
+use tok::{events::{self, Event, Topic, TopicFilter}, gateway::logic::Ingress, session::logic::events::{Target, notify}};
 
 #[derive(Clone, PartialEq, prost::Message)]
 struct ChatMessage {
@@ -1722,21 +1725,21 @@ Scene 目前仅预留模块，不套用 Player 的串行与所有权语义。
 ## 网关与会话能力
 
 [`gateway::Handle`] 提供网关身份、阶段、连接/后台容量、取消、停止请求与完整结束等待。其阶段为 Prepared、Serving、Stopping、Stopped，Stopped 包含组件 finish；`tasks().wait_finished()` 只观察任务范围。
-[`gateway::logic::SessionManager`] 提供 owner、gateway、snapshot、cancellation、request_stop 和 wait_finished；其 Open / Stopping / Stopped 记录玩家接入范围的准入与活动工作。停止管理器不强制关闭其他接入组件，网关 finish 的额外清理通过 gateway 句柄观察。
-[`gateway::logic::SessionHandle`] 提供身份、snapshot、extensions、关闭、取消及 wait_finished。会话阶段区分 Opening、Online、Detached、Resuming、Handoff、Stopping、Stopped；快照包含连接代次、主题、请求/下行位置及 FIFO 容量。快照不是后续操作的许可，框架在实际准入或发布时重新检查。
+[`session::logic::SessionManager`] 提供 owner、snapshot、cancellation、request_stop 和 wait_finished；其 Open / Stopping / Stopped 记录主体会话目录的准入与活动工作。停止管理器不强制关闭其他接入组件，网关 finish 的额外清理通过 gateway 句柄观察。
+[`session::logic::SessionHandle`] 提供身份、snapshot、extensions、关闭、取消及 wait_finished。会话阶段区分 Opening、Online、Detached、Resuming、Handoff、Stopping、Stopped；快照包含连接代次、主题、请求/下行位置及 FIFO 容量。快照不是后续操作的许可，框架在实际准入或发布时重新检查。
 
-`SessionManager::extensions()` 返回当前管理器作用域的能力副本，包含 gateway 和 manager 句柄；工厂创建的服务生命周期句柄也随网关能力继承。
+`SessionManager::extensions()` 返回当前管理器作用域的能力副本，包含由接入组件注入的 gateway 句柄和 manager 句柄；工厂创建的服务生命周期句柄也随网关能力继承。
 将它交给 `Subscriber::with_extensions` 后，网关事件回调与消息中间件可查询相同作用域能力。会话执行再增加当前 SessionHandle 和会话工厂的能力；远程 RPC 不传播这些本地对象。
 
 ## 玩家中间件与扩展状态
 
-[`gateway::logic::Pipeline`] 使用同一 Tower 协议，分别安装 `with_admission_layer`、`with_request_layer`、`with_event_layer`、`with_timer_layer`、`with_downlink_layer`。
-也可使用 `Pipeline::from_service` 直接安装接收 `Request<gateway::logic::Input>` 的统一 Tower Service，分别返回匹配的 `gateway::logic::Output`；执行链可以在安装前组合覆盖三种来源的公共 Layer。`RpcService` 也实现此 Service。`Ingress::new_with_components` 在构造时接收处理链和凭证 codec；不提供显式 codec 的便捷构造会创建仅供本进程使用的临时密钥。认证和交接可安装各自的 Tower 处理链。
+[`session::logic::Pipeline`] 使用同一 Tower 协议，分别安装 `with_admission_layer`、`with_request_layer`、`with_event_layer`、`with_timer_layer`、`with_downlink_layer`。
+也可使用 `Pipeline::from_service` 直接安装接收 `Request<session::logic::Input>` 的统一 Tower Service，分别返回匹配的 `session::logic::Output`；执行链可以在安装前组合覆盖三种来源的公共 Layer。`RpcService` 也实现此 Service。`Ingress::new_with_components` 在构造时接收处理链和凭证 codec；`Ingress::from_manager` 也支持直接挂载外部组装好的 `SessionManager`。认证和交接可安装各自的 Tower 处理链。
 准入与新下行使用 `Request<LogicalMessage>`，准入结果返回 `Response<Request<LogicalMessage>>`，以保留中间件写入的输入扩展；执行器使用 `Request<RequestInput>`、`Request<EventInput>`、`Request<TimerInput>`，不再使用无共同上下文的多参数调用。
 准入成功后传递原截止点与扩展到 FIFO，等待消耗预算；停止关系显式转交 session，在途业务不随连接替换被取消。回应发布采用独立有限范围，继承请求标记，使超时错误仍可下发。每个入口以 Response 包装自己的结果类型；try_request 返回的 PendingResponse 保留执行结果扩展，客户端编码和 replay 只消费正文。事件只返回 timer 效果，不生成客户端 Response；timer 也不自动下发客户端回应。
 
 ```rust
-use tok::{session::LogicalMessage, gateway::logic::{Pipeline, SessionHandle}, execution::Request, message::rpc::tower::util::MapRequestLayer};
+use tok::{session::{LogicalMessage, logic::{Pipeline, SessionHandle}}, execution::Request, message::rpc::tower::util::MapRequestLayer};
 fn pipeline(pipeline: Pipeline) -> Pipeline {
     let downlink = MapRequestLayer::new(|mut request: Request<LogicalMessage>| {
         // 此时尚未编号和编码；可查询当前会话并修改新消息正文。
@@ -1759,12 +1762,12 @@ fn pipeline(pipeline: Pipeline) -> Pipeline {
 新下行中间件在异步串行门锁内执行；通道状态锁不跨 await，完成后重新校验连接/主题等条件，再分配序号、编码和缓存。`SessionHandle::notify` 改为显式 await；异步处理期间退出主题不会产生新缓存或序号。
 缓存补发直接重用原编码，不再运行 Layer。普通通知被中间件拒绝时返回错误，内部/会话关闭错误才自动关闭会话；回应发布失败则关闭会话，不重执原业务。
 
-[`gateway::logic::session::extension::Factory`] 创建每个逻辑会话的线程安全能力，并提供 initialize、snapshot、validate、restore 和 on_change。网关与管理器作用域的数据由服务工厂初始化，分别通过 Init.extensions 和 Ingress::with_extensions 安装。
+[`session::logic::session::extension::Factory`] 创建每个逻辑会话的线程安全能力，并提供 initialize、snapshot、validate、restore 和 on_change。网关与管理器作用域的数据由服务工厂初始化，分别通过 Init.extensions 和 Ingress::with_extensions 安装。
 扩展能力可包含游戏自定义句柄或状态；它们不授予任意改写内建状态的权限。业务内部借用 `&mut` 的本地执行仍使用统一事件注册表，不要求为了本地分发把状态放入共享锁。
 生命周期通知覆盖初始化、绑定/解除绑定、恢复开始/完成、交接准备/取消/提交、目标恢复、关闭和执行结束，携带相应连接代次。回调同步、短小且在通道锁外执行；查询到的是当前状态，可能晚于通知描述的代次。回调 panic 会记录并关闭会话，不回滚内建迁移。
 
 通过 `Ingress::with_session_extension` 显式安装状态及迁移适配。源端冻结并排空前序执行后采集扩展快照；目标端在提交前检查格式名称和 validate，提交后用新身份恢复。格式不匹配、校验失败或快照超限都不转移所有权；提交后恢复失败会关闭接管并尽力释放目标所有权，不重开旧端。
-认证通过 `gateway::logic::auth::Service` 安装 `Request<String>` 到 `Response<AuthenticatedIdentity>` 的 Tower 链，认证上下文包含服务身份、管理器能力和有限预算；不得记录凭证。跨网关交接可用 `Ingress::with_handoff_service` 注入出站链，`GatewayRpcService::with_handoff_layer` 安装入站 Layer；可用 `with_handoff_selector` 选择目录中的旧所有者端点，默认使用 gRPC。交接状态机负责操作顺序、校验及补偿，用户链不应重试提交。`application::gateway_task` 将已组装网关接入所属服务生命周期。
+认证通过 `gateway::logic::auth::Service` 安装 `Request<String>` 到 `Response<AuthenticatedIdentity>` 的 Tower 链，认证上下文包含服务身份、管理器能力和有限预算；不得记录凭证。跨网关交接可用 `Ingress::with_handoff_service` 注入出站链，`HandoffRpcService::with_handoff_layer` 安装入站 Layer；可用 `with_handoff_selector` 选择目录中的旧所有者端点，默认使用 gRPC。交接状态机负责操作顺序、校验及补偿，用户链不应重试提交。`application::gateway_task` 将已组装网关接入所属服务生命周期。
 未安装自定义工厂时只接受显式空状态格式，不静默丢弃其他格式或缺失的扩展快照。交接快照仍为未发布的版本 1，客户端 Frame 仍为版本 3，不承诺开发中间版本混跑。
 完整可运行实现见 demo 的 `gateway/middleware.rs`：同一个 Observe Layer 安装到五个入口，会话统计状态通过显式适配跨网关恢复。`just client-smoke nats-smoke handoff-smoke` 覆盖真实使用链路。
 

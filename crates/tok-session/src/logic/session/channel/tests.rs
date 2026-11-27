@@ -1,5 +1,31 @@
 use super::*;
-use tokio::io::AsyncReadExt;
+
+async fn run_replay(recovery: ReplayPlan) -> (Result<()>, Vec<Frame>) {
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let f1 = Arc::clone(&frames);
+    let f2 = Arc::clone(&frames);
+    let result = recovery
+        .execute(
+            move |frame| {
+                let f = Arc::clone(&f1);
+                async move {
+                    f.lock().unwrap().push(frame);
+                    Ok(())
+                }
+            },
+            move |body| {
+                let f = Arc::clone(&f2);
+                async move {
+                    let frame = Frame::decode(body.as_ref()).map_err(|_| ErrorCode::Internal)?;
+                    f.lock().unwrap().push(frame);
+                    Ok(())
+                }
+            },
+        )
+        .await;
+    let recorded = frames.lock().unwrap().clone();
+    (result, recorded)
+}
 
 fn message(kind: MessageKind, size: usize) -> LogicalMessage {
     LogicalMessage {
@@ -87,13 +113,7 @@ async fn normalized_response_cache_and_actual_wire_body_are_identical() {
     assert_eq!(response.message_id, 4);
     assert_eq!(response.error_code, ErrorCode::FrameTooLarge as u32);
     assert!(response.body.is_empty());
-    let codec = crate::codec::FrameCodec::new(64, std::time::Duration::from_secs(1)).unwrap();
-    let (mut writer, mut reader) = tokio::io::duplex(128);
-    codec.write_body(&mut writer, &body).await.unwrap();
-    let len = reader.read_u32().await.unwrap() as usize;
-    let mut wire = vec![0; len];
-    reader.read_exact(&mut wire).await.unwrap();
-    assert_eq!(wire.as_slice(), batch.frames[0].as_ref());
+    assert_eq!(body.as_ref(), batch.frames[0].as_ref());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -238,23 +258,20 @@ async fn recovery_orders_concurrent_downlink_and_rejects_every_stale_binding_ope
     let Some(Outbound::Replay(recovery)) = queue.recv().await else {
         panic!()
     };
-    let codec = crate::codec::FrameCodec::new(1024, std::time::Duration::from_secs(1)).unwrap();
-    let (mut writer, mut reader) = tokio::io::duplex(1024);
-    recovery.write_to(&codec, &mut writer).await.unwrap();
-    let Some(Content::Resumed(resumed)) = codec.read(&mut reader).await.unwrap().unwrap().content
-    else {
+    let (result, frames) = run_replay(recovery).await;
+    result.unwrap();
+    let mut frames = frames.into_iter();
+    let Some(Content::Resumed(resumed)) = frames.next().unwrap().content else {
         panic!()
     };
     assert_eq!(resumed.last_request_id, 12);
     for seq in [1, 2] {
-        let Some(Content::Notify(notify)) = codec.read(&mut reader).await.unwrap().unwrap().content
-        else {
+        let Some(Content::Notify(notify)) = frames.next().unwrap().content else {
             panic!()
         };
         assert_eq!(notify.server_seq, seq);
     }
-    let Some(Content::Recovered(done)) = codec.read(&mut reader).await.unwrap().unwrap().content
-    else {
+    let Some(Content::Recovered(done)) = frames.next().unwrap().content else {
         panic!()
     };
     assert_eq!(done.through_seq, 2);
@@ -336,26 +353,18 @@ async fn gap_created_during_replay_never_produces_a_success_marker() {
     let Some(Outbound::Replay(recovery)) = queue.recv().await else {
         panic!()
     };
-    let codec = FrameCodec::new(1024, std::time::Duration::from_secs(1)).unwrap();
-    let (mut writer, mut reader) = tokio::io::duplex(1024);
-    assert_eq!(
-        recovery
-            .write_to(&codec, &mut writer)
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::ResumeUnavailable
-    );
-    drop(writer);
+    let (result, frames) = run_replay(recovery).await;
+    assert_eq!(result.unwrap_err().code, ErrorCode::ResumeUnavailable);
+    let mut frames = frames.into_iter();
     assert!(matches!(
-        codec.read(&mut reader).await.unwrap().unwrap().content,
+        frames.next().unwrap().content,
         Some(Content::Resumed(_))
     ));
     assert!(matches!(
-        codec.read(&mut reader).await.unwrap().unwrap().content,
+        frames.next().unwrap().content,
         Some(Content::Notify(_))
     ));
-    assert!(codec.read(&mut reader).await.unwrap().is_none());
+    assert!(frames.next().is_none());
 }
 
 #[tokio::test]
@@ -389,15 +398,15 @@ async fn bound_control_frames_reject_stale_replaying_and_frozen_connections_with
     let Some(Outbound::Replay(recovery)) = queue.recv().await else {
         panic!()
     };
-    let codec = FrameCodec::new(1024, Duration::from_secs(1)).unwrap();
-    let (mut writer, mut reader) = tokio::io::duplex(1024);
-    recovery.write_to(&codec, &mut writer).await.unwrap();
+    let (result, frames) = run_replay(recovery).await;
+    result.unwrap();
+    let mut frames = frames.into_iter();
     assert!(matches!(
-        codec.read(&mut reader).await.unwrap().unwrap().content,
+        frames.next().unwrap().content,
         Some(Content::Resumed(_))
     ));
     assert!(matches!(
-        codec.read(&mut reader).await.unwrap().unwrap().content,
+        frames.next().unwrap().content,
         Some(Content::Recovered(_))
     ));
     channel

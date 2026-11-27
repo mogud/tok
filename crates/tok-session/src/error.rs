@@ -40,23 +40,23 @@ pub enum ErrorCode {
     ResumeUnavailable = 14,
 }
 
-/// 网关控制错误，只携带有限错误码，避免泄漏凭证。
+/// 会话控制错误，只携带有限错误码，避免泄漏凭证。
 #[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("网关错误：{code:?}")]
+#[error("会话错误：{code:?}")]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "从 crate 根导出，保留网关错误角色并区分错误对象与错误码。"
+    reason = "从 crate 根导出，保留会话错误角色并区分错误对象与错误码。"
 )]
-pub struct GatewayError {
+pub struct SessionError {
     /// 可转换到客户端信封的错误码。
     pub code: ErrorCode,
 }
 
-impl From<ErrorCode> for GatewayError {
+impl From<ErrorCode> for SessionError {
     fn from(code: ErrorCode) -> Self {
         Self { code }
     }
 }
 
-/// 使用网关错误码的操作结果。
-pub type Result<T> = std::result::Result<T, GatewayError>;
+/// 使用会话错误码的操作结果。
+pub type Result<T> = std::result::Result<T, SessionError>;

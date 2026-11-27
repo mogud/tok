@@ -4,6 +4,7 @@ use crate::{
     ErrorCode, Result,
     logic::{Config, Pipeline, Reply},
 };
+use crate::{LogicalMessage, MessageKind, ownership::Store as OwnershipStore};
 use std::{
     future::Future,
     pin::Pin,
@@ -11,7 +12,6 @@ use std::{
     time::Duration,
 };
 use tok_execution::{Request, Response};
-use tok_session::{LogicalMessage, MessageKind, ownership::Store as OwnershipStore};
 use tokio::sync::{mpsc, oneshot};
 use tower::{Layer as _, ServiceExt};
 
@@ -19,9 +19,7 @@ pub(super) type SessionTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(super) enum Job {
     // 按 FIFO 等待前序任务完成后采集执行快照；停止新业务与暂停 timer 由交接流程提前完成。
-    Snapshot(
-        oneshot::Sender<Result<tok_session::logic::rpc::protocol::internal::v1::ExecutionSnapshot>>,
-    ),
+    Snapshot(oneshot::Sender<Result<crate::logic::rpc::protocol::internal::v1::ExecutionSnapshot>>),
     Request(RequestJob),
     Timer(timer::Ticket),
     Event(EventJob),
@@ -276,8 +274,8 @@ pub(super) async fn renew_ownership(
 }
 
 pub(super) fn execution_error(
-    error: tok_execution::Error<crate::GatewayError>,
-) -> crate::GatewayError {
+    error: tok_execution::Error<crate::SessionError>,
+) -> crate::SessionError {
     match error {
         tok_execution::Error::Inner(error) => error,
         tok_execution::Error::Stopped(tok_execution::StopReason::Cancelled) => {
@@ -325,7 +323,7 @@ async fn execute_event(
     mut request: Request<()>,
     event: Arc<tok_events::Message>,
     span: tracing::Span,
-) -> Result<Response<Option<tok_session::TimerUpdate>>> {
+) -> Result<Response<Option<crate::TimerUpdate>>> {
     request.context = request.context.with_span(span);
     request.extensions_mut().insert(event.event_id.clone());
     request.extensions_mut().insert(event.topic.clone());
@@ -344,8 +342,8 @@ async fn execute_timer(
     state: &Arc<SessionState>,
     executor: &Pipeline,
     request_id: u64,
-    spec: tok_session::TimerSpec,
-    trigger: tok_session::TimerTrigger,
+    spec: crate::TimerSpec,
+    trigger: crate::TimerTrigger,
     span: tracing::Span,
 ) -> Result<Response<crate::logic::TimerReply>> {
     let mut request = SessionHandle(Arc::clone(state))

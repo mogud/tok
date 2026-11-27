@@ -8,15 +8,14 @@ use std::{
 use tok::session::logic::rpc::tower::{Layer, Service, ServiceExt};
 use tok::{core::Extensions, execution::Request};
 use tok::{
-    gateway::{
-        ErrorCode, GatewayError, Result,
+    observability::tracing,
+    session::{
+        ErrorCode, Result, SessionError as GatewayError, SessionIdentity,
         logic::{
             SessionHandle, SessionManager,
             session::extension::{self, Change},
         },
     },
-    observability::tracing,
-    session::SessionIdentity,
 };
 
 #[derive(Default)]

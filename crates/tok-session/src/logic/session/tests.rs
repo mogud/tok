@@ -5,11 +5,9 @@ use super::{
     timer, worker,
 };
 use crate::{
-    ErrorCode,
-    logic::{
-        Config, Reply,
-        test_executor::{Executor, Task},
-    },
+    ErrorCode, LogicalMessage, MessageKind, TimerSpec, TimerTrigger, TimerUpdate,
+    logic::{Config, Input, Output, Pipeline, Reply, TimerReply},
+    ownership::Store as OwnershipStore,
 };
 use std::{
     collections::BTreeMap,
@@ -19,14 +17,95 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tok_core::Identity as SessionOwner;
-use tok_infra::ownership::MemoryOwnership;
-use tok_session::TimerTrigger;
-use tok_session::{
-    LogicalMessage, MessageKind, TimerSpec, TimerUpdate, ownership::Store as OwnershipStore,
-};
+use tok_core::{BoxFuture, Identity as SessionOwner};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+struct MemoryOwnership {
+    records: Mutex<BTreeMap<String, crate::ownership::Record>>,
+}
+impl MemoryOwnership {
+    fn new(_: usize) -> Result<Self, ()> {
+        Ok(Self::default())
+    }
+}
+impl OwnershipStore for MemoryOwnership {
+    fn lookup(
+        &self,
+        subject_id: &str,
+    ) -> BoxFuture<'_, crate::ownership::Result<Option<crate::ownership::Record>>> {
+        let found = self.records.lock().unwrap().get(subject_id).cloned();
+        Box::pin(async move { Ok(found) })
+    }
+    fn acquire(
+        &self,
+        subject_id: String,
+        session_id: String,
+        owner: SessionOwner,
+        expected_epoch: Option<u64>,
+        _ttl: Duration,
+    ) -> BoxFuture<'_, crate::ownership::Result<crate::ownership::Record>> {
+        let mut records = self.records.lock().unwrap();
+        let current = records.get(&subject_id).map(|r| r.identity.epoch);
+        let result = match (current, expected_epoch) {
+            (Some(epoch), Some(expected)) if epoch == expected => {
+                let record = crate::ownership::Record {
+                    identity: crate::SessionIdentity {
+                        subject_id: subject_id.clone(),
+                        session_id,
+                        epoch: epoch + 1,
+                    },
+                    owner,
+                };
+                records.insert(subject_id, record.clone());
+                Ok(record)
+            }
+            (None, None) => {
+                let record = crate::ownership::Record {
+                    identity: crate::SessionIdentity {
+                        subject_id: subject_id.clone(),
+                        session_id,
+                        epoch: 1,
+                    },
+                    owner,
+                };
+                records.insert(subject_id, record.clone());
+                Ok(record)
+            }
+            _ => Err(crate::ownership::Error::Conflict),
+        };
+        Box::pin(async move { result })
+    }
+    fn renew(
+        &self,
+        record: crate::ownership::Record,
+        _ttl: Duration,
+    ) -> BoxFuture<'_, crate::ownership::Result<()>> {
+        let records = self.records.lock().unwrap();
+        let ok = records.get(&record.identity.subject_id) == Some(&record);
+        Box::pin(async move {
+            if ok {
+                Ok(())
+            } else {
+                Err(crate::ownership::Error::Conflict)
+            }
+        })
+    }
+    fn release(
+        &self,
+        record: crate::ownership::Record,
+    ) -> BoxFuture<'_, crate::ownership::Result<bool>> {
+        let mut records = self.records.lock().unwrap();
+        let removed = if records.get(&record.identity.subject_id) == Some(&record) {
+            records.remove(&record.identity.subject_id);
+            true
+        } else {
+            false
+        };
+        Box::pin(async move { Ok(removed) })
+    }
+}
 
 #[derive(Debug)]
 enum Event {
@@ -41,60 +120,63 @@ struct TestExecutor {
     failures: AtomicUsize,
     block_timer: AtomicBool,
 }
-impl Executor for TestExecutor {
-    fn execute_request(
-        &self,
-        input: tok_execution::Request<crate::logic::RequestInput>,
-    ) -> Task<'_> {
-        let crate::logic::RequestInput {
-            identity: _identity,
-            message: request,
-        } = input.input;
-        Box::pin(async move {
-            self.events
-                .send(Event::Request(request.message_id))
-                .unwrap();
-            if request.message_id == 2 {
-                self.permits.acquire().await.unwrap().forget();
-            }
-            Ok(tok_execution::Response::new(Reply {
-                response: Some(LogicalMessage {
-                    kind: MessageKind::Response,
-                    message_id: request.message_id + 100,
-                    request_id: request.request_id,
-                    server_seq: None,
-                    error_code: 0,
-                    body: vec![],
-                }),
-                timers: self.updates.lock().unwrap().remove(&request.message_id),
-            }))
-        })
-    }
-    fn execute_timer(&self, input: tok_execution::Request<crate::logic::TimerInput>) -> Task<'_> {
-        let crate::logic::TimerInput {
-            identity,
-            request_id: _request_id,
-            spec: _spec,
-            trigger,
-        } = input.input;
-        Box::pin(async move {
-            assert_eq!(identity.subject_id, "42");
-            self.events.send(Event::Timer(trigger)).unwrap();
-            if self.block_timer.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
-            if self
-                .failures
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
-                return Err(ErrorCode::Unavailable.into());
-            }
-            Ok(tok_execution::Response::new(Reply {
-                response: None,
-                timers: self.timer_update.lock().unwrap().take(),
-            }))
-        })
+impl TestExecutor {
+    fn pipeline(self: Arc<Self>) -> Pipeline {
+        Pipeline::from_service(tower::service_fn(
+            move |input: tok_execution::Request<Input>| {
+                let executor = Arc::clone(&self);
+                async move {
+                    match input.input {
+                        Input::Request(request) => {
+                            let request = request.message;
+                            executor
+                                .events
+                                .send(Event::Request(request.message_id))
+                                .unwrap();
+                            if request.message_id == 2 {
+                                executor.permits.acquire().await.unwrap().forget();
+                            }
+                            Ok(tok_execution::Response::new(Output::Request(Reply {
+                                response: Some(LogicalMessage {
+                                    kind: MessageKind::Response,
+                                    message_id: request.message_id + 100,
+                                    request_id: request.request_id,
+                                    server_seq: None,
+                                    error_code: 0,
+                                    body: vec![],
+                                }),
+                                timers: executor
+                                    .updates
+                                    .lock()
+                                    .unwrap()
+                                    .remove(&request.message_id),
+                            })))
+                        }
+                        Input::Event(_) => Err(ErrorCode::UnknownMessage.into()),
+                        Input::Timer(timer) => {
+                            assert_eq!(timer.identity.subject_id, "42");
+                            executor.events.send(Event::Timer(timer.trigger)).unwrap();
+                            if executor.block_timer.load(Ordering::SeqCst) {
+                                std::future::pending::<()>().await;
+                            }
+                            if executor
+                                .failures
+                                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                                    n.checked_sub(1)
+                                })
+                                .is_ok()
+                            {
+                                return Err(ErrorCode::Unavailable.into());
+                            }
+                            Ok(tok_execution::Response::new(Output::Timer(TimerReply {
+                                timers: executor.timer_update.lock().unwrap().take(),
+                                error_code: None,
+                            })))
+                        }
+                    }
+                }
+            },
+        ))
     }
 }
 struct Fixture {
@@ -149,10 +231,10 @@ impl Fixture {
         });
         let connection = active
             .channel
-            .complete_login(crate::protocol::Frame {
-                version: crate::codec::VERSION,
-                content: Some(crate::protocol::frame::Content::LoggedIn(
-                    crate::protocol::LoginResponse::default(),
+            .complete_login(crate::logic::protocol::Frame {
+                version: crate::logic::PROTOCOL_VERSION,
+                content: Some(crate::logic::protocol::frame::Content::LoggedIn(
+                    crate::logic::protocol::LoginResponse::default(),
                 )),
             })
             .unwrap();
@@ -183,9 +265,7 @@ impl Fixture {
             receiver,
             Arc::new(Config::default()),
             Arc::<MemoryOwnership>::clone(&ownership),
-            Arc::new(crate::logic::test_executor::pipeline(
-                Arc::<TestExecutor>::clone(&executor),
-            )),
+            Arc::new(Arc::<TestExecutor>::clone(&executor).pipeline()),
         ));
         Self {
             handle: SessionHandle(active),

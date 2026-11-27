@@ -42,11 +42,11 @@ impl Event for ValueChanged {
 /// 独立的玩家转发组件；消费组由部署组装显式选择。
 pub fn player_forwarder(
     identity: tok::core::service::Identity,
-    sessions: tok::gateway::logic::SessionManager,
+    sessions: tok::session::logic::SessionManager,
     topics: tok::events::TopicFilter,
     group: Option<&str>,
 ) -> Result<tok::events::Subscriber, tok::events::Error> {
-    use tok::gateway::logic::events::{Target, forward};
+    use tok::session::logic::events::{Target, forward};
     let handler = forward::<AddValue, _, _>(sessions, tok::protobuf::Codec, |event| {
         Ok(Target::Subjects(vec![event.payload.player_id.clone()]))
     })?;
@@ -56,11 +56,11 @@ pub fn player_forwarder(
 /// 独立的通知组件；可与转发组件分别启停、选择消费组或替换处理逻辑。
 pub fn value_notifier(
     identity: tok::core::service::Identity,
-    sessions: tok::gateway::logic::SessionManager,
+    sessions: tok::session::logic::SessionManager,
     topics: tok::events::TopicFilter,
     group: Option<&str>,
 ) -> Result<tok::events::Subscriber, tok::events::Error> {
-    use tok::gateway::logic::events::{Target, notify};
+    use tok::session::logic::events::{Target, notify};
     let handler = notify::<ValueChanged, _, _>(
         sessions,
         v1::ValueNotice::MESSAGE_ID,

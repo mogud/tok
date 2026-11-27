@@ -19,12 +19,14 @@ use tok_core::ServiceDescriptor;
 use tok_gateway::{
     Gateway,
     codec::{FrameCodec, VERSION},
-    logic::{AuthenticatedIdentity, Config, Ingress, Reply, SessionManager},
+    logic::{AuthenticatedIdentity, Config, Ingress},
     protocol::{self, Frame, frame::Content},
-    rpc::GatewayRpcService,
 };
 use tok_infra::{discovery::MemoryDirectory, ownership::MemoryOwnership};
-use tok_session::logic::rpc::protocol::internal::v1 as proto;
+use tok_session::logic::{
+    Reply, SessionManager, handoff::HandoffRpcService as GatewayRpcService,
+    rpc::protocol::internal::v1 as proto,
+};
 use tok_session::{
     LogicalMessage, MessageKind, credentials::ResumeTokenCodec, ownership::Store as OwnershipStore,
 };
@@ -114,9 +116,9 @@ impl Default for Execution {
 impl Executor for Execution {
     fn execute_event(
         &self,
-        input: tok_execution::Request<tok_gateway::logic::EventInput>,
+        input: tok_execution::Request<tok_session::logic::EventInput>,
     ) -> executor_support::EventTask<'_> {
-        let tok_gateway::logic::EventInput {
+        let tok_session::logic::EventInput {
             identity: _,
             request_id,
             event: _,
@@ -129,9 +131,9 @@ impl Executor for Execution {
 
     fn execute_request(
         &self,
-        input: tok_execution::Request<tok_gateway::logic::RequestInput>,
+        input: tok_execution::Request<tok_session::logic::RequestInput>,
     ) -> executor_support::Task<'_> {
-        let tok_gateway::logic::RequestInput {
+        let tok_session::logic::RequestInput {
             identity: _,
             message: request,
         } = input.input;
@@ -169,9 +171,9 @@ impl Executor for Execution {
     }
     fn execute_timer(
         &self,
-        input: tok_execution::Request<tok_gateway::logic::TimerInput>,
+        input: tok_execution::Request<tok_session::logic::TimerInput>,
     ) -> executor_support::Task<'_> {
-        let tok_gateway::logic::TimerInput {
+        let tok_session::logic::TimerInput {
             identity: _,
             request_id: _,
             spec: _,
@@ -188,7 +190,7 @@ impl Executor for Execution {
 }
 #[derive(Default)]
 struct FixtureOptions {
-    extension: Option<Arc<dyn tok_gateway::logic::session::extension::Factory>>,
+    extension: Option<Arc<dyn tok_session::logic::session::extension::Factory>>,
     topics: Option<Arc<topic_support::TopicTransport>>,
 }
 struct Fixture {
@@ -233,7 +235,7 @@ impl Fixture {
         tokens: Arc<dyn ResumeTokenCodec>,
         execution: Arc<Execution>,
         config: Config,
-        extension: Option<Arc<dyn tok_gateway::logic::session::extension::Factory>>,
+        extension: Option<Arc<dyn tok_session::logic::session::extension::Factory>>,
     ) -> Self {
         Self::configured_options(
             node,
@@ -261,7 +263,7 @@ impl Fixture {
         let service = GatewayRpcService::new(config.max_handoff_bytes)
             .unwrap()
             .with_handoff_layer(tower::util::MapRequestLayer::new(
-                |request: tok_execution::Request<tok_gateway::rpc::HandoffInput>| {
+                |request: tok_execution::Request<tok_session::logic::handoff::HandoffInput>| {
                     assert_eq!(request.context.service().service_name, "gateway");
                     request
                 },
@@ -288,11 +290,13 @@ impl Fixture {
                     executor_support::pipeline(execution),
                 )?
                 .with_resume_token_codec(tokens);
-                let transport = tok_gateway::rpc::HandoffService::grpc(Arc::new(
+                let transport = tok_session::logic::handoff::HandoffService::grpc(Arc::new(
                     tok_grpc::Client::new(Duration::from_secs(2), 4).unwrap(),
                 ));
-                let wrapped = tok_gateway::rpc::HandoffService::new(tower::service_fn(
-                    move |request: tok_execution::Request<tok_gateway::rpc::HandoffCall>| {
+                let wrapped = tok_session::logic::handoff::HandoffService::new(tower::service_fn(
+                    move |request: tok_execution::Request<
+                        tok_session::logic::handoff::HandoffCall,
+                    >| {
                         let transport = transport.clone();
                         async move { transport.oneshot(request).await }
                     },
@@ -476,7 +480,7 @@ async fn handoff_replays_original_response_preserves_identity_and_runs_timer_onc
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let a = Fixture::new(
         "a",
@@ -499,9 +503,9 @@ async fn handoff_replays_original_response_preserves_identity_and_runs_timer_onc
     let (mut stream, login) = login(&a).await;
     let source = a.sessions.session("42").unwrap().unwrap();
     source.join_topic("guild:7").await.unwrap();
-    let event = tok_gateway::logic::events::Delivery {
-        target: tok_gateway::logic::events::Target::Topic("guild:7".into()),
-        action: tok_gateway::logic::events::Action::Forward(Arc::new(tok_events::Message {
+    let event = tok_session::logic::events::Delivery {
+        target: tok_session::logic::events::Target::Topic("guild:7".into()),
+        action: tok_session::logic::events::Action::Forward(Arc::new(tok_events::Message {
             topic: Default::default(),
             event_id: tok_events::EventId::generate(),
             event_type: "test.handoff".into(),
@@ -630,7 +634,7 @@ async fn draining_waits_for_inflight_result_without_reexecuting_it() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let a = Fixture::new(
         "a",
@@ -679,7 +683,7 @@ async fn cancelled_snapshot_cannot_commit_and_old_session_can_resume() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let a = Fixture::new(
         "a",
         directory,
@@ -770,7 +774,7 @@ async fn failed_target_validation_cancels_before_ownership_changes() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let a = Fixture::new(
         "a",
@@ -817,7 +821,7 @@ async fn uncertain_commit_is_confirmed_by_lookup_and_never_reexecutes_business()
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let faulty = Arc::new(TransferFault {
         inner: Arc::<MemoryOwnership>::clone(&ownership),
@@ -863,7 +867,7 @@ async fn failed_commit_stops_old_session_and_shared_token_can_fast_login() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let a = Fixture::new(
         "a",
@@ -924,7 +928,7 @@ async fn expired_preparation_unfreezes_source_and_rejects_late_commit() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let a = Fixture::new(
         "a",
         directory,
@@ -963,7 +967,7 @@ async fn competing_targets_cannot_prepare_the_same_source_together() {
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let a = Fixture::new(
         "a",
         directory,
@@ -997,7 +1001,7 @@ async fn client_disconnect_during_drain_does_not_leave_an_unowned_connection_bin
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let a = Fixture::new(
         "a",
@@ -1050,7 +1054,7 @@ async fn gateway_rpc_registers_player_when_handoff_is_disabled() {
         "a",
         Arc::new(MemoryDirectory::default()),
         Arc::new(MemoryOwnership::new(16).unwrap()),
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap()),
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap()),
         Arc::new(Execution::default()),
         Config::default(),
     )
@@ -1097,9 +1101,9 @@ enum ExtensionMode {
 }
 struct SessionExtension {
     mode: ExtensionMode,
-    changes: std::sync::Mutex<Vec<tok_gateway::logic::session::extension::Change>>,
+    changes: std::sync::Mutex<Vec<tok_session::logic::session::extension::Change>>,
 }
-impl tok_gateway::logic::session::extension::Factory for SessionExtension {
+impl tok_session::logic::session::extension::Factory for SessionExtension {
     fn kind(&self) -> &str {
         "test.state.v1"
     }
@@ -1117,7 +1121,7 @@ impl tok_gateway::logic::session::extension::Factory for SessionExtension {
     }
     fn snapshot(
         &self,
-        request: tok_execution::Request<tok_gateway::logic::SessionHandle>,
+        request: tok_execution::Request<tok_session::logic::SessionHandle>,
     ) -> tok_gateway::Result<Vec<u8>> {
         if matches!(self.mode, ExtensionMode::TooLarge) {
             return Ok(vec![0; 65_537]);
@@ -1159,7 +1163,7 @@ impl tok_gateway::logic::session::extension::Factory for SessionExtension {
     }
     fn on_change(
         &self,
-        request: tok_execution::Request<tok_gateway::logic::session::extension::Change>,
+        request: tok_execution::Request<tok_session::logic::session::extension::Change>,
     ) {
         self.changes.lock().unwrap().push(request.input);
     }
@@ -1172,11 +1176,11 @@ fn session_extension(mode: ExtensionMode) -> Arc<SessionExtension> {
 }
 #[tokio::test]
 async fn required_session_extensions_restore_with_new_owner_and_explicit_snapshot() {
-    use tok_gateway::logic::session::extension::Change;
+    use tok_session::logic::session::extension::Change;
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let source = session_extension(ExtensionMode::Good);
     let target = session_extension(ExtensionMode::Good);
@@ -1246,7 +1250,7 @@ async fn required_session_extensions_restore_with_new_owner_and_explicit_snapsho
 }
 #[tokio::test]
 async fn incompatible_rejected_or_oversized_extensions_do_not_transfer_ownership() {
-    use tok_gateway::logic::session::extension::Change;
+    use tok_session::logic::session::extension::Change;
     for mode in [
         None,
         Some(ExtensionMode::RejectValidation),
@@ -1255,7 +1259,7 @@ async fn incompatible_rejected_or_oversized_extensions_do_not_transfer_ownership
         let directory = Arc::new(MemoryDirectory::default());
         let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
         let tokens: Arc<dyn ResumeTokenCodec> =
-            Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+            Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
         let execution = Arc::new(Execution::default());
         let source = session_extension(if matches!(mode, Some(ExtensionMode::TooLarge)) {
             ExtensionMode::TooLarge
@@ -1324,7 +1328,7 @@ async fn restore_failure_after_commit_releases_target_without_reopening_source()
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(16).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let source = session_extension(ExtensionMode::Good);
     let target = session_extension(ExtensionMode::RejectRestore);
@@ -1373,7 +1377,7 @@ async fn target_waits_for_topic_readiness_before_transfer_and_source_releases_af
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(8).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let source_transport = Arc::new(topic_support::TopicTransport::new());
     let target_transport = Arc::new(topic_support::TopicTransport::new());
@@ -1451,7 +1455,7 @@ async fn target_topic_failure_cancels_preparation_without_transferring_ownership
     let directory = Arc::new(MemoryDirectory::default());
     let ownership = Arc::new(MemoryOwnership::new(8).unwrap());
     let tokens: Arc<dyn ResumeTokenCodec> =
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap());
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap());
     let execution = Arc::new(Execution::default());
     let source_transport = Arc::new(topic_support::TopicTransport::new());
     let target_transport = Arc::new(topic_support::TopicTransport::new());
@@ -1534,7 +1538,7 @@ async fn all_gateway_rpc_methods_validate_execution_metadata_before_state_change
         "a",
         Arc::new(MemoryDirectory::default()),
         Arc::new(MemoryOwnership::new(16).unwrap()),
-        Arc::new(tok_gateway::logic::resume_token::SignedResumeTokens::ephemeral().unwrap()),
+        Arc::new(tok_session::resume_token::SignedResumeTokens::ephemeral().unwrap()),
         Arc::new(Execution::default()),
         Config::default(),
     )

@@ -95,7 +95,7 @@ pub struct AppConfig {
     pub events: Option<tok_nats::Config>,
     /// 可选的本地固定共享密钥；省略时使用单进程临时密钥。
     #[serde(default)]
-    pub resume_token: Option<tok_gateway::logic::resume_token::Config>,
+    pub resume_token: Option<tok_session::resume_token::Config>,
     /// 部署节点身份，节点内的所有业务服务共享此 ID。
     pub node_id: String,
     /// 服务发现后端选择。

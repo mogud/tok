@@ -5,33 +5,34 @@ use super::{
     state::SessionState,
     subscriptions::{Index, TopicMembership},
 };
-use crate::logic::Config;
-use crate::{
-    ErrorCode, Result,
-    codec::{FrameCodec, VERSION},
+use crate::logic::{
+    Config, PROTOCOL_VERSION as VERSION,
     protocol::{self, Frame, frame::Content},
 };
+use crate::{ErrorCode, LogicalMessage, MessageKind, Result};
 use prost::Message;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use tok_session::{LogicalMessage, MessageKind};
 use tokio::{
-    io::AsyncWrite,
     sync::{Notify, mpsc, oneshot},
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
-// 连接写循环的工作项；实际 socket 写入只由写循环执行。
-pub(crate) enum Outbound {
+/// 连接写循环的下行工作项；实际传输写出由网关连接任务执行。
+pub enum Outbound {
+    /// 待编码写出的控制帧，可选写完确认通道。
     Frame(Frame, Option<oneshot::Sender<()>>),
+    /// 已校验并缓存的最终编码下行正文。
     Encoded(Arc<[u8]>),
+    /// 恢复回应、历史补发与完成标记计划。
     Replay(ReplayPlan),
 }
-pub(crate) type OutboundSender = mpsc::Sender<Outbound>;
+/// 会话向连接写循环提交下行的有界发送端。
+pub type OutboundSender = mpsc::Sender<Outbound>;
 
 #[derive(Clone)]
 // 一次连接绑定的代次和取消令牌；不是纯数值 ID，也不是恢复凭证。
@@ -398,7 +399,7 @@ impl Channel {
     pub(super) fn snapshot(
         &self,
         ack: u64,
-    ) -> Result<tok_session::logic::rpc::protocol::internal::v1::ChannelSnapshot> {
+    ) -> Result<crate::logic::rpc::protocol::internal::v1::ChannelSnapshot> {
         let mut state = self.state.lock().map_err(|_| ErrorCode::Internal)?;
         if state.closed || !state.handoff {
             return Err(ErrorCode::ResumeUnavailable.into());
@@ -423,7 +424,7 @@ impl Channel {
         Ok(snapshot)
     }
     pub(super) fn restore(
-        snapshot: &tok_session::logic::rpc::protocol::internal::v1::ChannelSnapshot,
+        snapshot: &crate::logic::rpc::protocol::internal::v1::ChannelSnapshot,
         elapsed: Duration,
         config: &Config,
         cancel: CancellationToken,
@@ -875,40 +876,42 @@ impl Channel {
     }
 }
 
-// 写循环执行的恢复回应、连续补发和完成标记计划，不是整个 session 恢复状态机。
-pub(crate) struct ReplayPlan {
+/// 写循环执行的恢复回应、连续补发和完成标记计划，不绑定具体传输编解码器。
+pub struct ReplayPlan {
     channel: Arc<Channel>,
     binding: Binding,
     response: protocol::ResumeResponse,
     batch: ReplayBatch,
 }
 impl ReplayPlan {
-    pub(crate) async fn write_to<W: AsyncWrite + Unpin>(
+    /// 按序写出恢复回应、已编码历史下行与完成标记，底层帧编码与传输由调用方提供。
+    pub async fn execute<WF, WFF, WB, WBF>(
         self,
-        codec: &FrameCodec,
-        writer: &mut W,
-    ) -> Result<()> {
-        codec
-            .write(writer, &wrap_frame(Content::Resumed(self.response)))
-            .await?;
+        mut write_frame: WF,
+        mut write_body: WB,
+    ) -> Result<()>
+    where
+        WF: FnMut(Frame) -> WFF,
+        WFF: std::future::Future<Output = Result<()>>,
+        WB: FnMut(Arc<[u8]>) -> WBF,
+        WBF: std::future::Future<Output = Result<()>>,
+    {
+        write_frame(wrap_frame(Content::Resumed(self.response))).await?;
         let mut batch = self.batch;
         loop {
             for body in &batch.frames {
                 if self.binding.cancellation.is_cancelled() {
                     return Err(ErrorCode::SessionReplaced.into());
                 }
-                codec.write_body(writer, body).await?;
+                write_body(Arc::clone(body)).await?;
             }
             let cursor = batch.through_seq;
             batch = self.channel.next_replay_batch(&self.binding, cursor)?;
             if batch.frames.is_empty() {
-                let result = codec
-                    .write(
-                        writer,
-                        &wrap_frame(Content::Recovered(protocol::RecoveryComplete {
-                            through_seq: cursor,
-                        })),
-                    )
+                let result =
+                    write_frame(wrap_frame(Content::Recovered(protocol::RecoveryComplete {
+                        through_seq: cursor,
+                    })))
                     .await;
                 if result.is_ok()
                     && !self.binding.cancellation.is_cancelled()
@@ -956,7 +959,8 @@ fn message_frame(message: LogicalMessage) -> Result<Frame> {
     Ok(wrap_frame(content))
 }
 
-pub(crate) fn error_response(request: &LogicalMessage, code: ErrorCode) -> LogicalMessage {
+/// 为失败的客户端请求构造带有限错误码的业务回应消息。
+pub fn error_response(request: &LogicalMessage, code: ErrorCode) -> LogicalMessage {
     LogicalMessage {
         kind: MessageKind::Response,
         message_id: request.message_id,

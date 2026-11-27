@@ -1,30 +1,60 @@
-//! Logic 接入组件：组装认证、主体所有权与串行 session，不拥有监听运行循环。
+//! Logic 接入组件：将任意异步字节流连接桥接到 `tok-session` 逻辑会话管理器，不拥有监听循环。
 
 use crate::{
-    ErrorCode, Gateway, GatewayIngress, GatewayTask, Result,
-    codec::FrameCodec,
-    logic::{Config, SessionManager},
+    ErrorCode, Gateway, GatewayIngress, GatewayTask, Result, codec::FrameCodec, logic::Config,
 };
-use std::{sync::Arc, time::Duration};
+use std::{marker::PhantomData, sync::Arc, time::Duration};
 use tok_core::Identity as SessionOwner;
-use tok_session::ownership::Store as OwnershipStore;
-
-use tokio::net::TcpStream;
+use tok_session::{
+    logic::{
+        Pipeline, SessionManager,
+        handoff::{HandoffRpcService, HandoffService},
+    },
+    ownership::Store as OwnershipStore,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
 use tokio_util::sync::CancellationToken;
 
 /// 登录凭证的最大 UTF-8 字节数，不作为日志字段。
 pub const MAX_CREDENTIAL_BYTES: usize = 1024;
 
-/// 主体接入语义，连接及 session 任务交给统一 Gateway 启动和监督。
-pub struct Ingress {
+/// 主体接入组件；默认适配 TCP，也可通过泛型参数复用至 TLS、内存流等任意异步字节流。
+pub struct Ingress<C = TcpStream> {
     topic_interests: Option<tok_events::interest::Pool>,
     config: Arc<Config>,
     authenticator: super::auth::Service,
     sessions: SessionManager,
     codec: FrameCodec,
-    rpc: Option<crate::rpc::GatewayRpcService>,
+    rpc: Option<HandoffRpcService>,
+    _connection: PhantomData<fn(C) -> C>,
 }
-impl Ingress {
+
+impl<C> Ingress<C> {
+    /// 直接基于外部已组装好的 `SessionManager` 构造接入组件，便于自由组合会话与传输层。
+    pub fn from_manager(
+        config: Config,
+        authenticator: super::auth::Service,
+        sessions: SessionManager,
+    ) -> Result<Self> {
+        config.validate().map_err(|_| ErrorCode::InvalidRequest)?;
+        let codec = FrameCodec::new(
+            config.max_frame_size,
+            Duration::from_millis(config.io_timeout_ms),
+        )?;
+        Ok(Self {
+            topic_interests: None,
+            config: Arc::new(config),
+            authenticator,
+            sessions,
+            codec,
+            rpc: None,
+            _connection: PhantomData,
+        })
+    }
+
     /// 安装使用共同执行上下文的 Tower 认证链。
     pub fn with_authentication_service<S>(mut self, service: S) -> Self
     where
@@ -41,6 +71,7 @@ impl Ingress {
         self.authenticator = super::auth::Service::new(service);
         self
     }
+
     /// 根据已认证身份与本地能力计算初始主题，登录开放前通过同一异步成员入口完成。
     /// 回调必须短小且不阻塞；交接保留原主题，不重新应用新登录策略。
     pub fn with_topic_policy<F>(mut self, policy: F) -> Self
@@ -69,37 +100,42 @@ impl Ingress {
     /// 安装每会话扩展状态、生命周期通知与显式交接快照适配。
     pub fn with_session_extension(
         mut self,
-        extension: Arc<dyn super::session::extension::Factory>,
+        extension: Arc<dyn tok_session::logic::session::extension::Factory>,
     ) -> Result<Self> {
         self.sessions = self.sessions.with_session_extension(extension)?;
         Ok(self)
     }
+
     /// 在开始接入前安装准入、请求、事件、timer 和新下行处理链。
-    pub fn with_pipeline(mut self, pipeline: super::Pipeline) -> Self {
+    pub fn with_pipeline(mut self, pipeline: Pipeline) -> Self {
         self.sessions = self.sessions.with_pipeline(pipeline);
         self
     }
+
     /// 初始化主体管理器作用域能力；开始接入前完成安装。
     pub fn with_extensions(mut self, extensions: tok_core::Extensions) -> Self {
         self.sessions = self.sessions.with_extensions(extensions);
         self
     }
-    /// 注入网关内部 RPC 目录并登记主体管理器，不受交接开关限制。
+
+    /// 注入交接内部 RPC 目录并登记主体管理器，不受交接开关限制。
     pub fn with_gateway_rpc(
         mut self,
         directory: Arc<dyn tok_core::ServiceDirectory>,
-        service: &crate::rpc::GatewayRpcService,
+        service: &HandoffRpcService,
     ) -> Self {
         self.sessions = self.sessions.with_gateway_directory(directory);
         self.rpc = Some(service.clone());
         self
     }
+
     /// 注入交接出站 Tower 链，状态机仍控制调用顺序与期限。
-    pub fn with_handoff_service(mut self, service: crate::rpc::HandoffService) -> Self {
+    pub fn with_handoff_service(mut self, service: HandoffService) -> Self {
         self.sessions = self.sessions.with_handoff_service(service);
         self
     }
-    /// 自定义从网关服务目录选择旧所有者的端点；选择结果仍须属于旧所有者节点。
+
+    /// 自定义从服务目录选择旧所有者的端点；选择结果仍须属于旧所有者节点。
     /// 此回调同步执行，必须短小且不阻塞。
     pub fn with_handoff_selector<F>(mut self, selector: F) -> Self
     where
@@ -114,6 +150,7 @@ impl Ingress {
         self.sessions = self.sessions.with_handoff_selector(Arc::new(selector));
         self
     }
+
     /// 组装纯本地签名凭证组件，验证不访问网络。
     pub fn with_resume_token_codec(
         mut self,
@@ -122,6 +159,7 @@ impl Ingress {
         self.sessions = self.sessions.with_resume_token_codec(store);
         self
     }
+
     /// 注入认证、业务链及主体后端；开发模式使用临时恢复凭证。
     pub fn new(
         gateway: crate::Handle,
@@ -129,10 +167,10 @@ impl Ingress {
         owner: SessionOwner,
         authenticator: super::auth::Service,
         ownership: Arc<dyn OwnershipStore>,
-        pipeline: super::Pipeline,
+        pipeline: Pipeline,
     ) -> Result<Self> {
         let tokens = Arc::new(
-            super::resume_token::SignedResumeTokens::ephemeral()
+            tok_session::resume_token::SignedResumeTokens::ephemeral()
                 .map_err(|_| ErrorCode::Internal)?,
         );
         Self::new_with_components(
@@ -145,6 +183,7 @@ impl Ingress {
             tokens,
         )
     }
+
     /// 显式注入业务链和本地凭证实现，不创建临时密钥。
     pub fn new_with_components(
         gateway: crate::Handle,
@@ -152,7 +191,7 @@ impl Ingress {
         owner: SessionOwner,
         authenticator: super::auth::Service,
         ownership: Arc<dyn OwnershipStore>,
-        pipeline: super::Pipeline,
+        pipeline: Pipeline,
         tokens: Arc<dyn tok_session::credentials::ResumeTokenCodec>,
     ) -> Result<Self> {
         config.validate().map_err(|_| ErrorCode::InvalidRequest)?;
@@ -161,44 +200,40 @@ impl Ingress {
         {
             return Err(ErrorCode::InvalidRequest.into());
         }
-        let codec = FrameCodec::new(
-            config.max_frame_size,
-            Duration::from_millis(config.io_timeout_ms),
-        )?;
-        let config = Arc::new(config);
+        let mut extensions = gateway.extensions().clone();
+        extensions.insert(gateway.clone());
         let shutdown = gateway.cancellation().child_token();
         let sessions = SessionManager::new(
-            Arc::clone(&config),
+            Arc::new(config.session_config()),
             owner,
             ownership,
             pipeline,
             tokens,
-            gateway,
+            gateway.tasks(),
+            extensions,
             shutdown,
         )?;
-        Ok(Self {
-            topic_interests: None,
-            config,
-            authenticator,
-            sessions,
-            codec,
-            rpc: None,
-        })
+        Self::from_manager(config, authenticator, sessions)
     }
+
     /// 获取活动 session 的查询、提交与通知句柄，不能创建未认证会话。
     pub fn sessions(&self) -> SessionManager {
         self.sessions.clone()
     }
 }
-impl GatewayIngress for Ingress {
-    type Connection = TcpStream;
+
+impl<C> GatewayIngress for Ingress<C>
+where
+    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Connection = C;
     fn initialize(&self) -> Result<()> {
         if let Some(service) = &self.rpc {
             service.register_logic(self.sessions.clone())?;
         }
         Ok(())
     }
-    fn connection(&self, stream: TcpStream, shutdown: CancellationToken) -> GatewayTask {
+    fn connection(&self, stream: C, shutdown: CancellationToken) -> GatewayTask {
         let config = Arc::clone(&self.config);
         let codec = self.codec.clone();
         let authenticator = self.authenticator.clone();
@@ -221,7 +256,7 @@ impl GatewayIngress for Ingress {
         if let Some(service) = &self.rpc
             && let Err(error) = service.unregister_logic(&self.sessions)
         {
-            tracing::error!(code=?error.code,"撤销网关 RPC 注册失败");
+            tracing::error!(code=?error.code,"撤销交接 RPC 注册失败");
         }
     }
     fn finish(&self) -> GatewayTask {
@@ -232,14 +267,15 @@ impl GatewayIngress for Ingress {
         })
     }
 }
-impl Gateway<Ingress> {
-    /// 便捷组装主体组件；运行时只处理通用接入、任务监督和退出。
+
+impl Gateway<Ingress<TcpStream>> {
+    /// 便捷组装 TCP 主体接入组件；运行时只处理通用接入、任务监督和退出。
     pub fn logic(
         config: Config,
         owner: SessionOwner,
         authenticator: super::auth::Service,
         ownership: Arc<dyn OwnershipStore>,
-        pipeline: super::Pipeline,
+        pipeline: Pipeline,
     ) -> Result<Self> {
         let limits = config.gateway_limits();
         Self::new(

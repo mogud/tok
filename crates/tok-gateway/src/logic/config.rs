@@ -90,6 +90,31 @@ impl Default for Config {
 }
 
 impl Config {
+    /// 提取逻辑会话运行时参数，不包含连接数和连接读写/认证超时。
+    pub fn session_config(&self) -> tok_session::logic::Config {
+        tok_session::logic::Config {
+            handoff_enabled: self.handoff_enabled,
+            gateway_rpc_service_name: self.gateway_rpc_service_name.clone(),
+            handoff_timeout_ms: self.handoff_timeout_ms,
+            max_handoffs: self.max_handoffs,
+            max_handoff_bytes: self.max_handoff_bytes,
+            max_sessions: self.max_sessions,
+            queue_capacity: self.queue_capacity,
+            outbound_capacity: self.outbound_capacity,
+            max_frame_size: self.max_frame_size,
+            rpc_timeout_ms: self.rpc_timeout_ms,
+            ownership_ttl_ms: self.ownership_ttl_ms,
+            renew_interval_ms: self.renew_interval_ms,
+            max_topics: self.max_topics,
+            max_timers: self.max_timers,
+            max_timer_bytes: self.max_timer_bytes,
+            replay_ttl_ms: self.replay_ttl_ms,
+            replay_capacity: self.replay_capacity,
+            replay_max_bytes: self.replay_max_bytes,
+            disconnect_grace_ms: self.disconnect_grace_ms,
+            resume_token_ttl_ms: self.resume_token_ttl_ms,
+        }
+    }
     /// 从主体参数提取通用连接和后台任务容量；session 数量限制由主体目录同时执行。
     pub fn gateway_limits(&self) -> crate::GatewayConfig {
         crate::GatewayConfig {
@@ -106,49 +131,19 @@ impl Config {
     }
     /// 验证正数、容量上限及租期对调用和续租间隔的覆盖。
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.gateway_rpc_service_name.trim().is_empty()
-            || !(1..=60000).contains(&self.handoff_timeout_ms)
-            || !(1..=4096).contains(&self.max_handoffs)
-            || !(65536..=134217728).contains(&self.max_handoff_bytes)
-        {
-            return Err(ConfigError("跨网关交接参数无效".into()));
-        }
-        if [
-            self.max_connections,
-            self.max_sessions,
-            self.queue_capacity,
-            self.outbound_capacity,
-            self.max_timers,
-            self.max_topics,
-            self.replay_capacity,
-        ]
-        .iter()
-        .any(|value| *value == 0 || *value > 65_536)
-            || self.max_topics > 1024
-            || self.max_timer_bytes == 0
-            || self.max_timer_bytes > 16 * 1024 * 1024
-            || self.max_frame_size == 0
-            || self.max_frame_size > 16 * 1024 * 1024
-            || self.replay_max_bytes < self.max_frame_size
-            || self.replay_max_bytes > 64 * 1024 * 1024
-            || [
-                self.io_timeout_ms,
-                self.auth_timeout_ms,
-                self.rpc_timeout_ms,
-                self.ownership_ttl_ms,
-                self.renew_interval_ms,
-                self.replay_ttl_ms,
-                self.resume_token_ttl_ms,
-            ]
-            .iter()
-            .any(|value| *value == 0 || *value > 86_400_000)
-            || self.disconnect_grace_ms > 86_400_000
-            || self.ownership_ttl_ms <= self.rpc_timeout_ms * 2 + self.renew_interval_ms
+        if self.max_connections == 0
+            || self.max_connections > 65_536
+            || self.io_timeout_ms == 0
+            || self.io_timeout_ms > 86_400_000
+            || self.auth_timeout_ms == 0
+            || self.auth_timeout_ms > 86_400_000
         {
             return Err(ConfigError(
-                "主体网关需要有限的正数容量和期限，租期必须覆盖续租间隔与两次调用期限".into(),
+                "主体网关需要有限的正数连接容量与读写、认证期限".into(),
             ));
         }
-        Ok(())
+        self.session_config()
+            .validate()
+            .map_err(|error| ConfigError(error.0))
     }
 }

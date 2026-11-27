@@ -98,7 +98,7 @@ ownership-smoke:
 
 # 验证本地签名凭证、有效期和维护更换密钥后的失效
 resume-token-test:
-    cargo test -p tok-gateway logic::resume_token --locked
+    cargo test -p tok-session resume_token --locked
 
 # 验证真实 Redis 与三个独立进程间的跨网关恢复
 handoff-smoke:

@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // gateway 只添加自身能力，同一执行设施没有 gateway 依赖，也未改现有 worker。
     let config = logic::Config::default();
     let gateway = Gateway::new(tok_core_identity(), config.gateway_limits(), |tasks| {
-        logic::Ingress::new(
+        logic::Ingress::<tokio::net::TcpStream>::new(
             tasks,
             config,
             SessionOwner {
@@ -87,9 +87,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             },
             demo_game::gateway::demo_authentication(),
             Arc::new(MemoryOwnership::new(32).map_err(|_| tok::gateway::ErrorCode::Internal)?),
-            logic::Pipeline::from_service(service_fn(|_: Request<logic::Input>| async {
-                Err::<Response<logic::Output>, _>(tok::gateway::ErrorCode::Unavailable.into())
-            })),
+            tok::session::logic::Pipeline::from_service(service_fn(
+                |_: Request<tok::session::logic::Input>| async {
+                    Err::<Response<tok::session::logic::Output>, _>(
+                        tok::gateway::ErrorCode::Unavailable.into(),
+                    )
+                },
+            )),
         )
     })?;
     let mut gateway_request = Request::new(context("gateway", "gateway.sessions")?, ());
@@ -106,7 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             .ok_or_else(|| io::Error::other("缺少网关能力"))?;
         let sessions = request
             .extensions()
-            .get::<logic::SessionManager>()
+            .get::<tok::session::logic::SessionManager>()
             .ok_or_else(|| io::Error::other("缺少会话目录"))?;
         if tasks.cancellation().is_cancelled() {
             return Err(io::Error::other("网关已停止"));
