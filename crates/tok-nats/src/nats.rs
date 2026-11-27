@@ -295,13 +295,7 @@ impl Bus {
                         message.trace_context = request.input.trace_context.clone();
                         request_trace(&mut message.trace_context, &request.context);
                         request.context.check().map_err(Error::Stopped)?;
-                        match E::DELIVERY {
-                            events::DeliveryPolicy::Immediate => bus.send(&message).await,
-                            events::DeliveryPolicy::Persistent => {
-                                bus.send_persistent(&message).await
-                            }
-                        }
-                        .map(tok_execution::Response::new)
+                        bus.send(&message).await.map(tok_execution::Response::new)
                     }
                 },
             ))
@@ -312,9 +306,8 @@ impl Bus {
                 tok_execution::Error::Inner(error) => error,
             })
     }
-    /// 发布强类型事件；先占用发布容量再编码。
-    /// Immediate 成功表示客户端接受；Persistent 成功表示 JetStream 确认存储。
-    /// 两者均不表示业务消费完成，持久发布超时后结果可能未知。
+    /// 发布强类型即时事件；先占用发布容量再编码。
+    /// 成功仅表示客户端接受，不表示业务消费完成。
     pub async fn publish_event_with<E: events::Event>(
         &self,
         envelope: events::Envelope<E>,
@@ -326,10 +319,7 @@ impl Bus {
             .try_acquire()
             .map_err(|_| Error::CapacityExceeded)?;
         let message = encode(&envelope)?;
-        match E::DELIVERY {
-            events::DeliveryPolicy::Immediate => self.send(&message).await,
-            events::DeliveryPolicy::Persistent => self.send_persistent(&message).await,
-        }
+        self.send(&message).await
     }
     /// 发布已有编码事件；成功仅表示客户端接受发布操作，不等待 broker 或订阅者确认。
     /// 断线仍可能丢失事件，不自动重试。
@@ -340,54 +330,6 @@ impl Bus {
             .try_acquire()
             .map_err(|_| Error::CapacityExceeded)?;
         self.send(message).await
-    }
-    async fn send_persistent(&self, message: &Message) -> Result<(), Error> {
-        let bytes = crate::wire::encode(message, self.config.max_message_bytes)?;
-        let trace = &message.trace_context;
-        let headers_len = if trace.traceparent.is_none() && trace.tracestate.is_none() {
-            0
-        } else {
-            12
-        } + trace
-            .traceparent
-            .as_ref()
-            .map_or(0, |value| value.len() + 15)
-            + trace
-                .tracestate
-                .as_ref()
-                .map_or(0, |value| value.len() + 14);
-        if bytes.len().saturating_add(headers_len) > self.config.max_message_bytes {
-            return Err(Error::InvalidInput("事件与追踪头总字节数超出上限"));
-        }
-        let mut headers = async_nats::HeaderMap::new();
-        if let Some(value) = &message.trace_context.traceparent {
-            headers.insert("traceparent", value.as_str());
-        }
-        if let Some(value) = &message.trace_context.tracestate {
-            headers.insert("tracestate", value.as_str());
-        }
-        let subject = self.subject(&message.topic, &message.event_type).replacen(
-            "tok.events.",
-            "tok.persistent.",
-            1,
-        );
-        let context = async_nats::jetstream::new(self.client.clone());
-        tokio::time::timeout(self.config.timeout(), async {
-            let ack = context
-                .publish_with_headers(subject, headers, bytes.into())
-                .await
-                .map_err(|error| {
-                    tracing::warn!(kind = ?error.kind(), "JetStream 发布失败");
-                    Error::Unavailable("JetStream 发布失败")
-                })?;
-            ack.await.map_err(|error| {
-                tracing::warn!(kind = ?error.kind(), "JetStream 发布确认失败");
-                Error::Unavailable("JetStream 发布确认失败")
-            })?;
-            Ok(())
-        })
-        .await
-        .map_err(|_| Error::Unavailable("JetStream 发布确认超时，结果未知"))?
     }
     async fn send(&self, message: &Message) -> Result<(), Error> {
         let bytes = crate::wire::encode(message, self.config.max_message_bytes)?;
@@ -665,13 +607,7 @@ impl events::Publisher for Bus {
                                 .map_err(|_| Error::CapacityExceeded)?;
                             let mut message = request.input.message;
                             request_trace(&mut message.trace_context, &request.context);
-                            match request.input.delivery {
-                                events::DeliveryPolicy::Immediate => bus.send(&message).await,
-                                events::DeliveryPolicy::Persistent => {
-                                    bus.send_persistent(&message).await
-                                }
-                            }
-                            .map(tok_execution::Response::new)
+                            bus.send(&message).await.map(tok_execution::Response::new)
                         }
                     },
                 ))

@@ -13,11 +13,8 @@ use tok_session::logic::rpc::{
 };
 use tok_session::{LogicalMessage, MessageKind, SessionIdentity, TimerSpec, TimerUpdate};
 
-/// 单次主体调用的结果，受 session 的调用期限控制。
-pub type Task<'a> = Pin<Box<dyn Future<Output = Result<Response<Reply>>> + Send + 'a>>;
-
-/// 内部事件的执行效果，只允许更新计时，不包含客户端回应。
-pub type EventTask<'a> =
+type Task<'a> = Pin<Box<dyn Future<Output = Result<Response<Reply>>> + Send + 'a>>;
+type EventTask<'a> =
     Pin<Box<dyn Future<Output = Result<Response<Option<TimerUpdate>>>> + Send + 'a>>;
 
 /// 主体执行结果，计时更新留在 session 内部，不进入客户端协议正文。

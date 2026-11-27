@@ -1,8 +1,8 @@
-//! Protobuf 正文与通用事件注册、分发和投递策略的集成。
+//! Protobuf 正文与通用事件注册、分发的集成。
 #![cfg(feature = "events")]
 
 use std::{sync::Arc, time::Duration};
-use tok_events::{DeliveryPolicy, Envelope, Event, EventId, Outcome, Registry};
+use tok_events::{Envelope, Event, EventId, Outcome, Registry};
 use tok_protobuf::events::RegistryExt as _;
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -12,12 +12,6 @@ struct Changed {
 }
 impl Event for Changed {
     const NAME: &'static str = "protobuf.changed";
-}
-#[derive(Clone, PartialEq, prost::Message)]
-struct Persistent {}
-impl Event for Persistent {
-    const NAME: &'static str = "protobuf.persistent";
-    const DELIVERY: DeliveryPolicy = DeliveryPolicy::Persistent;
 }
 #[derive(Clone, PartialEq, prost::Message)]
 struct Large {
@@ -41,9 +35,10 @@ fn protobuf_body_encoding_has_no_transport_limit() {
 }
 
 #[tokio::test]
-async fn protobuf_events_use_common_registry_and_preserve_delivery_policy() {
+async fn protobuf_events_use_common_registry_and_publication() {
     let event = Envelope::new(EventId::generate(), Changed { value: 42 }).unwrap();
-    let message = tok_protobuf::events::immediate(&event).unwrap();
+    let publication = tok_protobuf::events::publication(&event).unwrap();
+    let message = publication.message;
     let mut registry = Registry::<u64>::new(1).unwrap();
     registry
         .register::<Changed, _>(|request| {
@@ -73,14 +68,4 @@ async fn protobuf_events_use_common_registry_and_preserve_delivery_policy() {
         .await
         .unwrap();
     assert_eq!(value, 42);
-
-    let event = Envelope::new(EventId::generate(), Persistent {}).unwrap();
-    assert!(matches!(
-        tok_protobuf::events::immediate(&event),
-        Err(tok_events::Error::Unsupported("该入口仅接受即时事件"))
-    ));
-    assert_eq!(
-        tok_protobuf::events::publication(&event).unwrap().delivery,
-        DeliveryPolicy::Persistent
-    );
 }

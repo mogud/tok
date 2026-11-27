@@ -98,9 +98,6 @@ where
             .cloned()
             .map(Ok)
             .unwrap_or_else(|| {
-                if E::DELIVERY != tok_events::DeliveryPolicy::Immediate {
-                    return Err(Error::Unsupported("本地转发不支持持久化事件"));
-                }
                 Message::from_codec(request.input.event, &encoder)
                     .map(Arc::new)
                     .map_err(|error| match error {

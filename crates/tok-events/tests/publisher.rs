@@ -1,7 +1,7 @@
 //! 不依赖具体传输的事件发布契约。
 use std::time::Duration;
 mod codec_support;
-use tok_events::{DeliveryPolicy, Envelope, Event, EventId, Publication, Publisher, Task};
+use tok_events::{Envelope, Event, EventId, Publication, Publisher, Task};
 use tok_execution::{Context, Request, Response};
 use tokio_util::sync::CancellationToken;
 
@@ -17,14 +17,13 @@ impl codec_support::Body for Saved {
 }
 impl Event for Saved {
     const NAME: &'static str = "test.saved";
-    const DELIVERY: DeliveryPolicy = DeliveryPolicy::Persistent;
 }
 #[derive(Clone)]
 struct Fake;
 impl Publisher for Fake {
     fn publish(&self, request: Request<Publication>) -> Task<'_, Response<()>> {
         Box::pin(async move {
-            assert_eq!(request.input.delivery, DeliveryPolicy::Persistent);
+            assert_eq!(request.input.message.event_type, Saved::NAME);
             assert_eq!(request.context.service().service_name, "caller");
             assert_eq!(request.extensions().get::<u32>(), Some(&42));
             Ok(Response::new(()))
@@ -32,7 +31,7 @@ impl Publisher for Fake {
     }
 }
 #[tokio::test]
-async fn transport_independent_publication_keeps_delivery_and_context() {
+async fn transport_independent_publication_keeps_message_and_context() {
     let event = Envelope::new(EventId::generate(), Saved {}).unwrap();
     let publication = Publication::with_codec(&event, &codec_support::Codec).unwrap();
     let context = Context::new(

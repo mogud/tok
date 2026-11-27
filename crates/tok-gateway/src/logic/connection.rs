@@ -238,6 +238,11 @@ async fn handle_frames(
                     Ok(_) => Err(ErrorCode::AuthenticationFailed.into()),
                     Err(error) => Err(error),
                 };
+                let auth_kind = if login.resume_token.is_empty() {
+                    "credential"
+                } else {
+                    "relogin"
+                };
                 let response = match opened {
                     Ok(opened) => {
                         let identity = opened.identity().clone();
@@ -256,22 +261,42 @@ async fn handle_frames(
                         }) {
                             Ok(attached) => attached,
                             Err(error) => {
+                                metrics::counter!(
+                                    "tok_gateway_auth_total",
+                                    "kind" => auth_kind,
+                                    "result" => "error"
+                                )
+                                .increment(1);
                                 opened.close();
                                 return Err(error);
                             }
                         };
+                        metrics::counter!(
+                            "tok_gateway_auth_total",
+                            "kind" => auth_kind,
+                            "result" => "ok"
+                        )
+                        .increment(1);
                         *binding.0.lock().map_err(|_| ErrorCode::Internal)? =
                             Some(attached.clone());
                         session = Some(attached);
                         continue;
                     }
-                    Err(error) => protocol::LoginResponse {
-                        request_id: login.request_id,
-                        error_code: error.code as u32,
-                        subject_id: String::new(),
-                        session_id: String::new(),
-                        ..Default::default()
-                    },
+                    Err(error) => {
+                        metrics::counter!(
+                            "tok_gateway_auth_total",
+                            "kind" => auth_kind,
+                            "result" => "error"
+                        )
+                        .increment(1);
+                        protocol::LoginResponse {
+                            request_id: login.request_id,
+                            error_code: error.code as u32,
+                            subject_id: String::new(),
+                            session_id: String::new(),
+                            ..Default::default()
+                        }
+                    }
                 };
                 enqueue_content(&sender, Content::LoggedIn(response))?;
             }
@@ -293,19 +318,25 @@ async fn handle_frames(
                 last_request_id = last_request_id.max(resume.request_id);
                 match result {
                     Ok(attached) => {
+                        metrics::counter!("tok_gateway_resume_total", "result" => "ok")
+                            .increment(1);
                         last_request_id = last_request_id.max(attached.last_request_id()?);
                         *binding.0.lock().map_err(|_| ErrorCode::Internal)? =
                             Some(attached.clone());
                         session = Some(attached);
                     }
-                    Err(error) => enqueue_content(
-                        &sender,
-                        Content::Resumed(protocol::ResumeResponse {
-                            request_id: resume.request_id,
-                            error_code: error.code as u32,
-                            ..Default::default()
-                        }),
-                    )?,
+                    Err(error) => {
+                        metrics::counter!("tok_gateway_resume_total", "result" => "error")
+                            .increment(1);
+                        enqueue_content(
+                            &sender,
+                            Content::Resumed(protocol::ResumeResponse {
+                                request_id: resume.request_id,
+                                error_code: error.code as u32,
+                                ..Default::default()
+                            }),
+                        )?;
+                    }
                 }
             }
             Content::RefreshResumeToken(refresh) => {

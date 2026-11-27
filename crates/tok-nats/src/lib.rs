@@ -1,9 +1,7 @@
-//! NATS 即时与 JetStream 持久事件传输适配。
+//! Core NATS 即时事件传输适配；持久化需求由存储层承担。
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-/// JetStream 持久事件消费。
-pub mod jetstream;
 mod nats;
 /// NATS 使用的事件信封线格式。
 pub mod wire;

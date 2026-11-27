@@ -214,7 +214,10 @@ impl Pipeline {
 pub(crate) fn test_pipeline() -> Arc<Pipeline> {
     struct Reject;
     impl crate::logic::test_executor::Executor for Reject {
-        fn execute_request(&self, _: Request<RequestInput>) -> crate::logic::Task<'_> {
+        fn execute_request(
+            &self,
+            _: Request<RequestInput>,
+        ) -> crate::logic::test_executor::Task<'_> {
             Box::pin(async { Err(crate::ErrorCode::UnknownMessage.into()) })
         }
     }

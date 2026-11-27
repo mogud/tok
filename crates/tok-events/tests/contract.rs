@@ -1,6 +1,6 @@
 //! 事件 ID、类型声明和追踪载体的契约校验。
 mod support;
-use tok_events::{DeliveryPolicy, Envelope, Event, EventId, TraceContext};
+use tok_events::{Envelope, Event, EventId, TraceContext};
 
 #[test]
 fn propagator_empty_tracestate_is_omitted() {
@@ -18,7 +18,6 @@ fn propagator_empty_tracestate_is_omitted() {
 struct Reward(u64);
 impl Event for Reward {
     const NAME: &'static str = "game.reward.v1";
-    const DELIVERY: DeliveryPolicy = DeliveryPolicy::Persistent;
 }
 #[test]
 fn event_identity_survives_repeated_publication_preparation() {

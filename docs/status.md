@@ -1,6 +1,6 @@
 # 当前实现状态
 
-核对日期：2026-11-25。本文描述当前实现与使用边界；历史批次及验收快照分别见[实施历史](implementation-history.md)、[计划历史](plan-history.md)和[状态历史](status-history.md)。审查确认范围见 [crate 审查记录](crate-review.md)。
+核对日期：2026-11-27。本文描述当前实现与使用边界；历史批次及验收快照分别见[实施历史](implementation-history.md)、[计划历史](plan-history.md)和[状态历史](status-history.md)。审查确认范围见 [crate 审查记录](crate-review.md)。
 
 ## crate 与基础契约
 
@@ -20,15 +20,15 @@ tok-core 提供 codec、discovery、lock、routing、service 等通用契约，�
 | RPC | [tok-grpc](../crates/tok-grpc/src/lib.rs) 提供连接、端点和通用执行；[tok-message](../crates/tok-message/src/lib.rs) 提供普通业务 RPC 与可选请求锁；[tok-session](../crates/tok-session/src/lib.rs) 提供 logic RPC、事件与 timer 适配 | RPC 工厂初始化必须安装处理链，未安装不发布；同一端点不能覆盖同名 protobuf 服务 |
 | 事件 | [Registry](../crates/tok-events/src/registry.rs) 本地借用及远程解码共用处理表，有序多处理者、原始错误及 Arc 保留 | 本地 dispatch 显式等待；远程发布不等待业务结果，不提供事务或隐式去重 |
 | topic / group | Event::topic 默认全局，可固定或由正文字段派生；[Pool](../crates/tok-events/src/interest.rs) 按组件/主题聚合固定与会话引用 | group 属于订阅组件；无组独立接收，同组分担不等于玩家归属路由 |
-| NATS | [Bus](../crates/tok-nats/src/nats.rs) 按 namespace、topic、类型安全路由，有限 SID、建立操作、缓冲与处理预算；[JetStream 消费](../crates/tok-nats/src/jetstream.rs) 使用显式 durable | Core NATS 即时发布只表示接受；Persistent 发布等待 JetStream 存储确认，成功消费后确认，失败可重投 |
+| NATS | [Bus](../crates/tok-nats/src/nats.rs) 按 namespace、topic、类型安全路由，有限 SID、建立操作、缓冲与处理预算 | Core NATS 仅支持即时投递，发布成功只表示客户端接受；持久化需求由存储层承担 |
 | gateway / session | [Gateway](../crates/tok-gateway/src/server.rs) 作为共同设施的内置扩展，提供快照、状态工厂、生命周期观察及准入/执行/新下行 Layer | 通信、FIFO、timer、ACK、恢复与交接保留各自状态机；不强制普通服务具备 session |
 | 动态成员 | 异步 join/leave 等待所选组件就绪，可信策略在登录前准备初始主题；目标交接提交前准备兴趣 | 宽限期与冻结期间保留兴趣；离线/恢复/冻结不投递即时事件，冻结窗口不补收 |
 | 发现与协调 | Memory / Redis 发现、会话所有权、请求级锁；发现缓存和路由分离 | Memory 仅单进程；租约与超时是尽力保护，不保证严格 fencing 或恰好一次 |
 | 工程与文档 | 框架 crate、demo、构建期 protobuf/消息 ID 生成、中文 rustdoc、workspace lint、LF、Windows/Linux CI | CI 配置不等于本地已执行 Linux 验证；真实外部服务与 release 结果分别记录 |
 
-`tok-events` 不依赖 NATS 或 protobuf 正文适配；通用 `Publisher` 接收带投递策略的 `Publication`，`tok-nats::Bus` 实现发布接口并通过订阅传输契约接入相同处理链。
+`tok-events` 不依赖 NATS 或 protobuf 正文适配；通用 `Publisher` 接收已编码的 `Publication`，`tok-nats::Bus` 实现发布接口并通过订阅传输契约接入相同处理链。事件系统仅支持即时投递，持久化需求交由存储层（例如 MongoDB）承担。
 
-事件通用层不强制正文大小上限，NATS 按配置验证信封与追踪头总大小；编码前无法通用地预知内存开销。topic 的 `*` 与 `>` 是普通名称字符，由 NATS 十六进制映射隔离通配符。事件解码统一通过 codec；追踪载体显式优先，否则请求式发布从 Context span 注入，不隐式使用任务 span。类型化事件采用声明的投递策略，直接构造 Publication 由调用方负责选择。
+事件通用层不强制正文大小上限，NATS 按配置验证信封与追踪头总大小；编码前无法通用地预知内存开销。topic 的 `*` 与 `>` 是普通名称字符，由 NATS 十六进制映射隔离通配符。事件解码统一通过 codec；追踪载体显式优先，否则请求式发布从 Context span 注入，不隐式使用任务 span。
 
 正文 Protobuf 便捷入口集中在 `tok-protobuf`：`events`、`message`、`nats` 和 `session` feature 分别提供事件、消息、NATS 发布与逻辑会话扩展；基础 `Codec` 不依赖这些扩展。`tok-message`、`tok-events`、`tok-nats`、`tok-session` 和 `tok-gateway` 不反向依赖正文适配。gateway 的事件转发与通知使用调用方提供的 codec；逻辑会话 timer 参数也使用通用解码器。框架协议和 NATS 事件信封仍使用各自的 Protobuf 线格式。
 
@@ -40,7 +40,7 @@ gateway 的 `Pipeline::from_service` 直接安装统一的 logic Tower 业务末
 
 Redis 发现的 `max_nodes` 是快照读取上限而不是全局注册容量；超限使刷新失败。Redis 所有权的 epoch 和最新登录标记在租约失效后保留，以维持代次及重登校验，主体增长会带来持久键增长，需要部署侧规划回收策略；不能删除标记后仍接受旧凭证快速重登。
 
-Protobuf 事件即时编码入口以传输无关的错误提示拒绝持久事件；NATS 便捷发布依据事件投递策略选择 Core NATS 或 JetStream。`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature，`just jetstream-test` 包含 Protobuf 发布扩展的真实 JetStream 组合测试。
+Protobuf 事件编码通过 `tok_protobuf::events::encode` 与 `publication` 提供；`just protobuf-feature-check` 分别检查基础 codec 与各适配 feature。
 
 Tower 执行适配在 `call` 中等待内层就绪，以便使用请求的期限和取消；适配器外侧的 `LoadShed` 不能直接观察内层容量。需要入口过载拒绝时，按 `LoadShed → 共享并发限制 → 执行适配 → 处理链` 组装；内层并发限制不能限制等待中的调用数量。gRPC 客户端和服务端调用 Future 在创建后被丢弃时，计数结果为 `dropped`，耗时计入直至本地丢弃；这不表示远端取消或副作用回滚。执行保护在可独立调用的边界保留，未根据层数直接删除。
 
@@ -62,8 +62,8 @@ Tower 执行适配在 `call` 中等待内层就绪，以便使用请求的期限
 
 ## 后续范围
 
-本轮模型与组装收敛不等于所有游戏服务器能力都已完成。离线玩家加载、全局去重、玩家归属扇出中继、通用路由器/熔断器、生产安全、Kubernetes、Redis Cluster、Scene 接入、热配置与存储层仍属后续设计。JetStream 当前要求部署方预建 stream，使用明确 durable 与有界重投；不能把网关入队当成业务完成。在线成员为零时释放兴趣是未提供的可选优化，当前按逻辑会话生命期保留；不承诺即时事件无丢失。
+本轮模型与组装收敛不等于所有游戏服务器能力都已完成。离线玩家加载、全局去重、玩家归属扇出中继、通用路由器/熔断器、生产安全、Kubernetes、Redis Cluster、Scene 接入、热配置与存储层仍属后续设计。事件层不再支持持久事件，必须持久化的业务需求归存储层（例如 MongoDB）。在线成员为零时释放兴趣是未提供的可选优化，当前按逻辑会话生命期保留；不承诺即时事件无丢失。
 
 ## 验证入口
 
-本地常规检查使用 `just verify`，生成 API 文档使用 `just docs`；应用、RPC、客户端与事件有独立 smoke。真实 NATS、JetStream 和 Redis 测试需各自启动外部服务，命令见仓库 [justfile](../justfile)。测试结果只覆盖实际运行的平台与服务；历史结果见[实施历史](implementation-history.md)和[状态历史](status-history.md)。
+本地常规检查使用 `just verify`，生成 API 文档使用 `just docs`；应用、RPC、客户端与事件有独立 smoke。真实 NATS 和 Redis 测试需各自启动外部服务，命令见仓库 [justfile](../justfile)。测试结果只覆盖实际运行的平台与服务；历史结果见[实施历史](implementation-history.md)和[状态历史](status-history.md)。

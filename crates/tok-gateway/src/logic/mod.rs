@@ -14,11 +14,11 @@ mod ingress;
 pub mod resume_token;
 pub mod session;
 
-pub use auth::{AuthenticatedIdentity, AuthenticationTask};
+pub use auth::AuthenticatedIdentity;
 pub use config::{Config, ConfigError};
 pub use handler::{
-    ClientRequest, DefaultRpcErrorMapper, EventInput, EventTask, Reply, RequestInput,
-    RpcErrorMapper, RpcService, Task, TimerInput,
+    ClientRequest, DefaultRpcErrorMapper, EventInput, Reply, RequestInput, RpcErrorMapper,
+    RpcService, TimerInput,
 };
 pub use ingress::{Ingress, MAX_CREDENTIAL_BYTES};
 pub(crate) use session::HandoffAction;

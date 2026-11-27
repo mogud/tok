@@ -18,7 +18,7 @@ use tok_core::Identity as SessionOwner;
 use tok_gateway::{
     ErrorCode, Gateway,
     codec::{FrameCodec, VERSION},
-    logic::{AuthenticatedIdentity, AuthenticationTask, Config, SessionManager, Task},
+    logic::{AuthenticatedIdentity, Config, SessionManager},
     protocol::{self, Frame, frame::Content},
 };
 use tok_infra::ownership::MemoryOwnership;
@@ -37,19 +37,17 @@ use tokio_util::sync::CancellationToken;
 
 struct Auth;
 impl Auth {
-    fn authenticate(&self, credential: String) -> AuthenticationTask<'_> {
-        Box::pin(async move {
-            if credential == "slow" {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            let id = credential
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or(ErrorCode::AuthenticationFailed)?;
-            Ok(AuthenticatedIdentity {
-                subject_id: id.to_string(),
-            })
+    async fn authenticate(&self, credential: String) -> tok_gateway::Result<AuthenticatedIdentity> {
+        if credential == "slow" {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let id = credential
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or(ErrorCode::AuthenticationFailed)?;
+        Ok(AuthenticatedIdentity {
+            subject_id: id.to_string(),
         })
     }
 }
@@ -75,7 +73,7 @@ impl Executor for TestExecutor {
     fn execute_event(
         &self,
         input: tok_execution::Request<tok_gateway::logic::EventInput>,
-    ) -> tok_gateway::logic::EventTask<'_> {
+    ) -> executor_support::EventTask<'_> {
         let context = input.context;
         let tok_gateway::logic::EventInput {
             identity,
@@ -107,7 +105,7 @@ impl Executor for TestExecutor {
     fn execute_request(
         &self,
         input: tok_execution::Request<tok_gateway::logic::RequestInput>,
-    ) -> Task<'_> {
+    ) -> executor_support::Task<'_> {
         let tok_gateway::logic::RequestInput {
             identity,
             message: request,

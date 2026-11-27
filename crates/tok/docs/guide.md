@@ -1387,7 +1387,7 @@ RPC 默认服务执行上限为 30 秒，可用 `with_execution` 显式设置；
 ## 统一事件注册与本地执行
 
 [`events::Event`] 声明稳定的 `NAME`，使用 1 到 128 字节的 ASCII 字母、数字、点、短横线或下划线，点分段不能为空。
-`DELIVERY` 默认 Immediate；本地执行不应用传输投递策略。普通 Rust 事件无需 prost。
+事件仅提供即时投递，普通 Rust 事件无需 prost；必须持久化的业务需求由存储层承担。
 
 [`events::Registry`] 同时保存多种事件，每种事件可按顺序注册多个处理者。容量按处理者总数计算。
 `register` 接收可跨 await 借用状态和事件的回调；`register_service` 安装相同输入的 Tower 链；同步回调通过 [`execution::sync_handler`] 适配。
@@ -1540,45 +1540,7 @@ handler 有有限等待期限，退出或超时会取消在途 future，已产�
 网关可把 deliver 的 Report 转为 Outcome，Handled 只表示完成本地准入，不表示后续 player 执行完成。
 内部事件结果只返回可选 TimerUpdate，类型上不包含客户端回应；业务执行结果由会话处理，不返回 NATS 发布者。
 
-发布成功仅表示客户端已接受发布操作，不保证 broker 接收或订阅者执行完成，断线仍可能丢失事件。无订阅者、队列满、离线及冻结窗口可能丢失事件，不自动重试或去重。
-`Event::DELIVERY` 选择投递模式：Immediate 由 Core NATS 即时发布；Persistent 使用 JetStream，发布成功表示 broker 已确认存储，失败或超时的结果可能未知。两种模式使用不同 subject 范围，同一 `Bus` 可以同时发布。部署方须预先创建覆盖 `tok.persistent.<namespace>.>` 的 stream，并配置存储、保留、容量和副本。
-
-持久订阅使用 [`nats::jetstream::Consumer`] 实现同一个 `interest::Transport` 接口，通过 `events::service::install` 安装。其配置显式指定 stream、稳定 durable 名称、确认等待时间、最大投递次数和失败重投延迟；相同 durable 的实例共享进度，同名 group 必须与 durable 名称一致。需要各实例独立消费时，须为每个实例配置稳定且不同的 durable。已有消费者配置与所需过滤条件不一致时，安装失败而不修改已有消费者。
-
-```rust,no_run
-use tok::protobuf::nats::PublisherExt as _;
-use std::{sync::Arc, time::Duration};
-use tok::{events::{self, DeliveryPolicy, Event, Envelope, EventId, Message, Outcome, TopicFilter}, execution::{Request, Response}, lifecycle::Init};
-#[derive(Clone, PartialEq, prost::Message)]
-struct PaymentCompleted { #[prost(uint64, tag = "1")] order_id: u64 }
-impl Event for PaymentCompleted {
-    const NAME: &'static str = "payment.completed.v1";
-    const DELIVERY: DeliveryPolicy = DeliveryPolicy::Persistent;
-}
-async fn install(init: &Init, bus: tok::nats::Bus) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let consumer = tok::nats::jetstream::Consumer::new(bus.clone(), tok::nats::jetstream::Config {
-        stream: "GAME_EVENTS".into(), consumer: "payments".into(),
-        ack_wait: Duration::from_secs(30), max_deliver: 10, retry_delay: Duration::from_secs(2),
-    })?;
-    let chain = tower::service_fn(|request: Request<Arc<Message>>| async move {
-        // 在此解码并完成幂等业务处理；仅完成后返回 Handled。
-        let _ = request;
-        Ok::<_, events::Error>(Response::new(Outcome::Handled))
-    });
-    events::service::install(init, &consumer, events::service::Config {
-        name: "payments".into(), event_types: vec![PaymentCompleted::NAME.into()],
-        topics: TopicFilter::All, group: Some("payments".into()),
-        extensions: Default::default(), timeout: Duration::from_secs(5),
-    }, chain).await?;
-    // 先由部署方创建 stream，且不要把发布成功当成业务处理成功。
-    bus.publish_event(Envelope::new(EventId::generate(), PaymentCompleted { order_id: 42 })?).await?;
-    Ok(())
-}
-```
-
-持久处理链仅在返回 `Handled` 后确认；`Ignored`、`Rejected`、`Partial`、处理错误或超时请求延迟重投。确认超时、进程崩溃或重投可能导致重复执行，业务负责幂等。达到最大投递次数的事件需要运维处理；框架不自动删除 durable、加载离线玩家或提供事务性去重。处理者必须在自身业务职责完成后返回成功，不能把事件仅放入 session 内存队列就当成已完成。
-
-一个 durable 的事件类型和 topic 过滤集合固定。不要将同一个持久 Consumer 直接用于 `interest::Pool` 的多个动态 topic；此模式需要单独设计 durable 的命名、生命周期与历史消息归属。
+发布成功仅表示客户端已接受发布操作，不保证 broker 接收或订阅者执行完成，断线仍可能丢失事件。无订阅者、队列满、离线及冻结窗口可能丢失事件，不自动重试或去重。事件层不再提供持久事件或 broker 级离线补收；必须持久化的业务状态与记录由存储层（例如 MongoDB）承担。
 仅订阅初始化通过同连接临时 inbox 自回环确认订阅命令已被 broker 处理，需要相应发布与订阅权限；只确认当前连接，不保证其他节点已就绪。发布不创建探测订阅、不等待回环。async-nats 0.50 的 flush 只确认本地写出，不承担订阅就绪确认。
 通用 protobuf 事件协议使用初始版本 1；尚未发布，不保留开发中间字段编号或维护其兼容。
 
@@ -1822,7 +1784,7 @@ fn pipeline(pipeline: Pipeline) -> Pipeline {
 | [`observability`] | 日志、指标与追踪 |
 
 目前示例监听共享内部 gRPC 和客户端 TCP 端点，已接通注入认证、有界串行 session、状态读写及服务组合。
-Redis 开发发现、session 所有权、timer、ACK 缓存、同网关恢复、可选跨网关交接、Core NATS 和基础 JetStream 持久消费已接通；离线加载及生产安全仍待实现。
+Redis 开发发现、session 所有权、timer、ACK 缓存、同网关恢复、可选跨网关交接与 Core NATS 即时事件已接通；离线加载、存储层及生产安全仍待实现。
 配置端点地址本身不启动监听；内部 RPC 使用 register_rpc_factory / bind_rpc 或显式完整端点注册，TCP 由网关工厂绑定。
 Kubernetes 配置可校验，运行该发现后端仍会明确报错。
 游戏业务协议和 handler 由游戏定义，框架组件不反向依赖具体游戏。

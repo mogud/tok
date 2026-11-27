@@ -42,6 +42,7 @@ struct SessionGuard {
 }
 impl Drop for SessionGuard {
     fn drop(&mut self) {
+        metrics::gauge!("tok_gateway_sessions_active").decrement(1.0);
         self.state.cancel.cancel();
         self.state.channel.close();
         let handle = SessionHandle(Arc::clone(&self.state));
@@ -63,6 +64,7 @@ pub(super) fn task(
         .manager
         .upgrade()
         .map(|manager| manager.activities.guard());
+    metrics::gauge!("tok_gateway_sessions_active").increment(1.0);
     let guard = SessionGuard {
         state: Arc::clone(&session_state),
         _activity: activity,

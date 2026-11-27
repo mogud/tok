@@ -1,8 +1,8 @@
 //! 事件正文的 protobuf 便捷适配。
 
-use tok_events::{DeliveryPolicy, EncodeError, Envelope, Error, Event, Message, Publication};
+use tok_events::{EncodeError, Envelope, Error, Event, Message, Publication};
 
-/// 编码事件正文并保留事件契约；投递策略由发布后端处理。
+/// 编码事件正文并保留事件契约。
 pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
     match Message::from_codec(event, &crate::Codec) {
         Ok(message) => Ok(message),
@@ -11,21 +11,10 @@ pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message,
     }
 }
 
-/// 编码即时事件，拒绝持久投递要求。
-pub fn immediate<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
-    if E::DELIVERY != DeliveryPolicy::Immediate {
-        return Err(Error::Unsupported("该入口仅接受即时事件"));
-    }
-    encode(event)
-}
-
-/// 编码事件和业务指定的投递要求。
+/// 编码事件为传输无关发布对象。
 pub fn publication<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Publication, Error> {
     let message = encode(event)?;
-    Ok(Publication {
-        message,
-        delivery: E::DELIVERY,
-    })
+    Ok(Publication { message })
 }
 
 /// 为事件注册表安装 protobuf 解码器。

@@ -24,6 +24,16 @@ pub enum HandoffOperation {
     /// 完成交接并释放源端状态。
     Complete,
 }
+impl HandoffOperation {
+    fn as_label(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::Commit => "commit",
+            Self::Cancel => "cancel",
+            Self::Complete => "complete",
+        }
+    }
+}
 /// 单次交接调用及其目标，由接入组件创建。
 pub struct HandoffCall {
     /// 源网关服务地址。
@@ -108,7 +118,8 @@ impl HandoffService {
         request: tok_execution::Request<HandoffCall>,
     ) -> std::result::Result<tok_execution::Response<proto::HandoffResponse>, Status> {
         use tower::Layer as _;
-        tok_execution::Layer
+        let operation = request.input.operation.as_label();
+        let result = tok_execution::Layer
             .layer(self.inner.clone())
             .oneshot(request)
             .await
@@ -120,7 +131,15 @@ impl HandoffService {
                 tok_execution::Error::Stopped(tok_execution::StopReason::DeadlineExceeded) => {
                     Status::deadline_exceeded("交接调用预算已耗尽")
                 }
-            })
+            });
+        metrics::counter!(
+            "tok_gateway_handoff_total",
+            "direction" => "outbound",
+            "operation" => operation,
+            "result" => if result.is_ok() { "ok" } else { "error" }
+        )
+        .increment(1);
+        result
     }
 }
 
@@ -354,7 +373,7 @@ impl GatewayRpcService {
             Some(HandoffAction::Cancel) => HandoffOperation::Cancel,
             Some(HandoffAction::Complete) => HandoffOperation::Complete,
         };
-        server
+        let result = server
             .execute(
                 request.map(|()| HandoffInput {
                     manager,
@@ -364,7 +383,15 @@ impl GatewayRpcService {
                 self.handler.clone(),
             )
             .await
-            .map(|response| Response::new(response.output))
+            .map(|response| Response::new(response.output));
+        metrics::counter!(
+            "tok_gateway_handoff_total",
+            "direction" => "inbound",
+            "operation" => operation.as_label(),
+            "result" => if result.is_ok() { "ok" } else { "error" }
+        )
+        .increment(1);
+        result
     }
     fn logic_manager(&self, service_name: &str) -> std::result::Result<SessionManager, Status> {
         self.logic_managers

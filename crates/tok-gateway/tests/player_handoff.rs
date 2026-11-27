@@ -19,9 +19,7 @@ use tok_core::ServiceDescriptor;
 use tok_gateway::{
     Gateway,
     codec::{FrameCodec, VERSION},
-    logic::{
-        AuthenticatedIdentity, AuthenticationTask, Config, Ingress, Reply, SessionManager, Task,
-    },
+    logic::{AuthenticatedIdentity, Config, Ingress, Reply, SessionManager},
     protocol::{self, Frame, frame::Content},
     rpc::GatewayRpcService,
 };
@@ -91,8 +89,8 @@ impl OwnershipStore for TransferFault {
 
 struct Auth;
 impl Auth {
-    fn authenticate(&self, subject_id: String) -> AuthenticationTask<'_> {
-        Box::pin(async move { Ok(AuthenticatedIdentity { subject_id }) })
+    fn authenticate(&self, subject_id: String) -> tok_gateway::Result<AuthenticatedIdentity> {
+        Ok(AuthenticatedIdentity { subject_id })
     }
 }
 struct Execution {
@@ -117,7 +115,7 @@ impl Executor for Execution {
     fn execute_event(
         &self,
         input: tok_execution::Request<tok_gateway::logic::EventInput>,
-    ) -> tok_gateway::logic::EventTask<'_> {
+    ) -> executor_support::EventTask<'_> {
         let tok_gateway::logic::EventInput {
             identity: _,
             request_id,
@@ -132,7 +130,7 @@ impl Executor for Execution {
     fn execute_request(
         &self,
         input: tok_execution::Request<tok_gateway::logic::RequestInput>,
-    ) -> Task<'_> {
+    ) -> executor_support::Task<'_> {
         let tok_gateway::logic::RequestInput {
             identity: _,
             message: request,
@@ -172,7 +170,7 @@ impl Executor for Execution {
     fn execute_timer(
         &self,
         input: tok_execution::Request<tok_gateway::logic::TimerInput>,
-    ) -> Task<'_> {
+    ) -> executor_support::Task<'_> {
         let tok_gateway::logic::TimerInput {
             identity: _,
             request_id: _,
@@ -283,7 +281,6 @@ impl Fixture {
                     tok_gateway::logic::auth::Service::new(tower::service_fn(
                         |request: tok_execution::Request<String>| async move {
                             Auth.authenticate(request.input)
-                                .await
                                 .map(tok_execution::Response::new)
                         },
                     )),

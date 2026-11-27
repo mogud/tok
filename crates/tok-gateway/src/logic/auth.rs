@@ -1,7 +1,6 @@
 //! 由游戏注入的凭证校验，不从业务正文取得主体身份。
 
 use crate::Result;
-use std::{future::Future, pin::Pin};
 use tok_execution::{Request, Response};
 use tower::{ServiceExt, util::BoxCloneSyncService};
 
@@ -11,10 +10,6 @@ pub struct AuthenticatedIdentity {
     /// 游戏确认并规范化的非空主体业务 ID，别名必须映射到同一 ID。
     pub subject_id: String,
 }
-
-/// 凭证校验 future，受网关的认证期限控制。
-pub type AuthenticationTask<'a> =
-    Pin<Box<dyn Future<Output = Result<AuthenticatedIdentity>> + Send + 'a>>;
 
 /// 可组合的认证处理链；凭证仅在当前调用内传递，调用方不得记录正文。
 #[derive(Clone)]
