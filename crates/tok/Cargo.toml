@@ -10,6 +10,7 @@ license.workspace = true
 default = []
 tls = ["tok-gateway/tls"]
 kcp = ["tok-gateway/kcp"]
+reminder-mongodb = ["tok-reminder/mongodb"]
 
 [dependencies]
 tok-core.workspace = true

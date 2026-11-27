@@ -21,6 +21,9 @@ pub mod error;
 pub mod memory;
 /// 单文档状态机模型、策略与确定性哈希/触发 ID。
 pub mod model;
+#[cfg(feature = "mongodb")]
+/// 基于 MongoDB 单文档 CAS 与复合索引的持久化仓储实现（`mongodb` feature）。
+pub mod mongo;
 /// 基于 Tower 与 `tok-execution` 的后台轮询与派发驱动器。
 pub mod runner;
 /// `Once` 与 5 字段 UTC `Cron` 调度规则及复合游标。
@@ -37,6 +40,8 @@ pub use model::{
     FailureSummary, Job, JobStatus, MissedPolicy, RetryPolicy, ScheduleEntry, TriggerState,
     compute_definition_hash, make_trigger_id,
 };
+#[cfg(feature = "mongodb")]
+pub use mongo::MongoStore;
 pub use runner::{Runner, RunnerConfig, TickStats, TriggerOutcome, TriggeredReminder};
 pub use schedule::{Schedule, Tick};
 pub use service::{

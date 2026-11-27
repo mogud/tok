@@ -95,6 +95,17 @@ gateway-feature-check:
     cargo test -p tok-gateway --features tls --test tls --locked
     cargo test -p tok-gateway --features kcp --test kcp_scene --locked
 
+# 分别检查 tok-reminder 默认内存仓储与可选 mongodb feature 的构建和单元测试
+reminder-feature-check:
+    cargo check -p tok-reminder --no-default-features --locked
+    cargo check -p tok-reminder --features mongodb --all-targets --locked
+    cargo check -p tok --features reminder-mongodb --locked
+    cargo test -p tok-reminder --features mongodb --lib --locked
+
+# MongoDB 集成测试需要真实 MongoDB，TOK_TEST_MONGO_URL 默认 mongodb://127.0.0.1:27017
+reminder-mongo-test:
+    cargo test -p tok-reminder --features mongodb --test mongo --locked -- --ignored
+
 # 分别检查基础设施的内存实现及 Redis / session 所有权 feature
 infra-feature-check:
     cargo check -p tok-infra --no-default-features --locked
