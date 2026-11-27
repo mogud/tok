@@ -514,6 +514,26 @@ impl SessionManager {
         sender: OutboundSender,
         previous: Option<ResumeClaims>,
     ) -> Result<SessionHandle> {
+        self.create_session_with_extensions(
+            subject_id,
+            sender,
+            previous,
+            tok_core::Extensions::default(),
+        )
+        .await
+    }
+
+    /// 为已认证主体创建或顶号重建逻辑会话，并将认证输出扩展透传给本次会话初始化与初始主题策略。
+    ///
+    /// `auth_extensions` 仅作用于本次建会话的 `SessionExtension::initialize` 与 `topic_policy`，
+    /// 不会污染管理器共享扩展，也不会自动跨进程序列化或流入后续普通业务请求。
+    pub async fn create_session_with_extensions(
+        &self,
+        subject_id: String,
+        sender: OutboundSender,
+        previous: Option<ResumeClaims>,
+        auth_extensions: tok_core::Extensions,
+    ) -> Result<SessionHandle> {
         let _activity = self.activity()?;
         if subject_id.trim().is_empty() || self.inner.shutdown.is_cancelled() {
             return Err(ErrorCode::SessionClosed.into());
@@ -604,10 +624,11 @@ impl SessionManager {
                 return Err(ErrorCode::Internal.into());
             }
         };
-        let extensions = match self.inner.extension.initialize(
-            self.extension_scope("logic/session/initialize")?
-                .map(|()| ownership.identity.clone()),
-        ) {
+        let mut init_request = self
+            .extension_scope("logic/session/initialize")?
+            .map(|()| ownership.identity.clone());
+        init_request.extensions_mut().extend(&auth_extensions);
+        let extensions = match self.inner.extension.initialize(init_request) {
             Ok(extensions) => extensions,
             Err(error) => {
                 #[expect(
@@ -693,11 +714,11 @@ impl SessionManager {
         let handle = SessionHandle(Arc::clone(&session_state));
         if let Some(policy) = &self.inner.topic_policy {
             let result = tokio::time::timeout(timeout, async {
-                let topics = policy(
-                    handle
-                        .request_scope("logic/session/topics".into())?
-                        .map(|()| handle.identity().clone()),
-                )?;
+                let mut topic_request = handle
+                    .request_scope("logic/session/topics".into())?
+                    .map(|()| handle.identity().clone());
+                topic_request.extensions_mut().extend(&auth_extensions);
+                let topics = policy(topic_request)?;
                 if topics.len() > self.inner.config.max_topics {
                     return Err(ErrorCode::CapacityExceeded.into());
                 }

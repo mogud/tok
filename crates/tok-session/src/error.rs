@@ -38,6 +38,8 @@ pub enum ErrorCode {
     CapacityExceeded = 13,
     /// 凭证有效，但原会话已过期、已丢失或缓存不完整，须快速重登。
     ResumeUnavailable = 14,
+    /// 单连接入站帧速率超出网关限流阈值。
+    RateLimited = 15,
 }
 
 /// 会话控制错误，只携带有限错误码，避免泄漏凭证。

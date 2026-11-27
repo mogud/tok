@@ -108,6 +108,7 @@ fn gateway(init: Init) -> InitFuture {
             GatewayConfig {
                 max_connections: 1,
                 max_tasks: 1,
+                ..GatewayConfig::default()
             },
             &init,
             |_| Ok(Ingress(finished)),

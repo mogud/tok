@@ -57,6 +57,8 @@ pub struct Config {
     pub disconnect_grace_ms: u64,
     /// 恢复凭证的身份有效期，独立于会话宽限期，单位毫秒。
     pub resume_token_ttl_ms: u64,
+    /// 可选的单连接每秒最大入站帧数（令牌桶突发容量等于 1 秒配额）；`None` 表示不启用连接级限流。
+    pub max_frames_per_sec: Option<u32>,
 }
 
 impl Default for Config {
@@ -85,6 +87,7 @@ impl Default for Config {
             replay_max_bytes: 4_194_304,
             disconnect_grace_ms: 30_000,
             resume_token_ttl_ms: 3_600_000,
+            max_frames_per_sec: None,
         }
     }
 }
@@ -127,6 +130,7 @@ impl Config {
                     0
                 })
                 .min(65536),
+            connection_drain_timeout: crate::DEFAULT_CONNECTION_DRAIN_TIMEOUT,
         }
     }
     /// 验证正数、容量上限及租期对调用和续租间隔的覆盖。
@@ -137,6 +141,7 @@ impl Config {
             || self.io_timeout_ms > 86_400_000
             || self.auth_timeout_ms == 0
             || self.auth_timeout_ms > 86_400_000
+            || self.max_frames_per_sec == Some(0)
         {
             return Err(ConfigError(
                 "主体网关需要有限的正数连接容量与读写、认证期限".into(),

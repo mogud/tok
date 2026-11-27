@@ -14,6 +14,8 @@ use std::{net::SocketAddr, time::Duration};
 
 pub use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
 
+impl super::PeerInfo for KcpStream {}
+
 /// KCP 低延迟传输配置；默认值面向局内高频低延迟（开启 nodelay、10ms 刷新、快速重传与流模式）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -1,7 +1,7 @@
 //! Scene 泛型流接入组件：支持战斗服直连、独立网关转发与无缝大世界热切流。
 
 use super::{Config, SceneFrameCodec, VERSION};
-use crate::{ErrorCode, GatewayIngress, GatewayTask, Result};
+use crate::{ErrorCode, GatewayIngress, GatewayTask, Result, rate_limit::FrameRateLimiter};
 use std::{
     marker::PhantomData,
     sync::Arc,
@@ -19,7 +19,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// 场景接入组件；默认适配 TCP，也可通过泛型参数复用至 TLS、内存流及后续 KCP 传输。
+/// 场景接入组件；默认适配 TCP，也可通过泛型参数复用至 TLS、内存流与 KCP 传输。
 pub struct Ingress<C = TcpStream> {
     config: Arc<Config>,
     codec: SceneFrameCodec,
@@ -225,6 +225,7 @@ where
     };
 
     let bound_cancel = bound.cancellation();
+    let mut rate_limiter = config.max_frames_per_sec.map(FrameRateLimiter::new);
     let reading = async {
         loop {
             let frame = tokio::select! {
@@ -232,6 +233,25 @@ where
                 _ = bound_cancel.cancelled() => return Ok(LeaveReason::Replaced),
                 frame = codec.read(&mut reader) => frame,
             };
+            if matches!(frame, Ok(Some(_)))
+                && let Some(limiter) = &mut rate_limiter
+                && !limiter.allow()
+            {
+                metrics::counter!("tok_gateway_rate_limited_total", "ingress" => "scene")
+                    .increment(1);
+                if outbound_tx
+                    .try_send(SceneOutbound::Frame(SceneFrame {
+                        version: VERSION,
+                        content: Some(Content::Error(protocol::ControlError {
+                            error_code: ErrorCode::RateLimited as u32,
+                        })),
+                    }))
+                    .is_err()
+                {
+                    tracing::debug!("场景限流错误帧发送队列已满");
+                }
+                return Err(ErrorCode::RateLimited.into());
+            }
             match frame {
                 Ok(Some(SceneFrame {
                     content: Some(Content::Message(msg)),

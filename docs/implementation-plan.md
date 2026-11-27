@@ -90,4 +90,4 @@ gateway 内置事件转发接收正文编码器和解码器，通知处理接收
 
 ## 后续工作
 
-当前尚待独立审查 `tok-gateway` 与 `tok`；已确认的 crate 及后续变更的复核范围以 [crate 审查记录](crate-review.md) 为准。`tok-reminder` 三批交付已完成并获审查确认：核心状态机/`MemoryStore`/`ReminderService`/`Runner`、可选 `mongodb` feature 的 `MongoStore` 单文档 CAS 适配（真实 MongoDB 集成测试通过 `just reminder-mongo-test` 运行），以及 `demo-game` 公共服务 Reminder 示例（`just reminder-smoke`）。离线主体加载、生产安全、Redis Cluster、跨节点 Scene 代理与通用存储层等能力尚需明确需求并单独设计，不能将现有接口视作这些能力已经完成。新增实施工作应先明确范围、依赖与验收，再更新本计划。
+当前尚待独立审查 `tok` 门面；已确认的 crate 及后续变更的复核范围以 [crate 审查记录](crate-review.md) 为准。`tok-reminder` 三批交付已完成并获审查确认：核心状态机/`MemoryStore`/`ReminderService`/`Runner`、可选 `mongodb` feature 的 `MongoStore` 单文档 CAS 适配（真实 MongoDB 集成测试通过 `just reminder-mongo-test` 运行），以及 `demo-game` 公共服务 Reminder 示例（`just reminder-smoke`）。离线主体加载、生产安全、Redis Cluster、跨节点 Scene 代理与通用存储层等能力尚需明确需求并单独设计，不能将现有接口视作这些能力已经完成。新增实施工作应先明确范围、依赖与验收，再更新本计划。

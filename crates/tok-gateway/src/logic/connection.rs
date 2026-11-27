@@ -2,10 +2,11 @@
 
 use super::ingress::MAX_CREDENTIAL_BYTES;
 use crate::{
-    ErrorCode, GatewayError, Result,
+    ErrorCode, GatewayError, PeerAddr, PeerInfo, Result,
     codec::{FrameCodec, VERSION},
     logic::{AuthenticatedIdentity, Config},
     protocol::{self, Frame, frame::Content},
+    rate_limit::FrameRateLimiter,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -49,8 +50,9 @@ pub(super) async fn serve_connection<S>(
     shutdown: CancellationToken,
 ) -> Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: AsyncRead + AsyncWrite + PeerInfo + Unpin + Send + 'static,
 {
+    let peer_addr = stream.peer_addr().map(PeerAddr);
     let (mut reader, writer) = tokio::io::split(stream);
     let writer = Arc::new(AsyncMutex::new(writer));
     let (sender, mut outgoing) = mpsc::channel(config.outbound_capacity);
@@ -130,6 +132,7 @@ where
         &mut reader,
         &config,
         &codec,
+        peer_addr,
         authenticator,
         sessions,
         sender,
@@ -173,10 +176,15 @@ async fn send_error(sender: &OutboundSender, code: ErrorCode, timeout: Duration)
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "连接读循环集中接收编解码、对端地址、认证链、会话管理器与发送通道。"
+)]
 async fn handle_frames<R: AsyncRead + Unpin>(
     reader: &mut R,
     config: &Config,
     codec: &FrameCodec,
+    peer_addr: Option<PeerAddr>,
     authenticator: super::auth::Service,
     sessions: SessionManager,
     sender: OutboundSender,
@@ -184,6 +192,7 @@ async fn handle_frames<R: AsyncRead + Unpin>(
 ) -> Result<()> {
     let mut session: Option<BoundSession> = None;
     let mut last_request_id = 0;
+    let mut rate_limiter = config.max_frames_per_sec.map(FrameRateLimiter::new);
     loop {
         let cancellation = session.as_ref().map(BoundSession::cancellation);
         let lost_session = async {
@@ -210,6 +219,18 @@ async fn handle_frames<R: AsyncRead + Unpin>(
                 return Err(error);
             }
         };
+        if let Some(limiter) = &mut rate_limiter
+            && !limiter.allow()
+        {
+            metrics::counter!("tok_gateway_rate_limited_total", "ingress" => "logic").increment(1);
+            send_error(
+                &sender,
+                ErrorCode::RateLimited,
+                Duration::from_millis(config.io_timeout_ms),
+            )
+            .await;
+            return Err(ErrorCode::RateLimited.into());
+        }
         match frame.content.ok_or(ErrorCode::InvalidRequest)? {
             Content::Login(login) => {
                 let error = if login.request_id == 0 || login.request_id <= last_request_id {
@@ -240,6 +261,7 @@ async fn handle_frames<R: AsyncRead + Unpin>(
                                     subject_id: claims.subject_id.clone(),
                                 },
                                 Some(claims),
+                                tok_core::Extensions::default(),
                             )
                         })
                 } else {
@@ -250,19 +272,27 @@ async fn handle_frames<R: AsyncRead + Unpin>(
                         sessions.cancellation().child_token(),
                     )
                     .map_err(|_| ErrorCode::Internal)?;
-                    let request = tok_execution::Request::new(context, login.credential)
+                    let mut request = tok_execution::Request::new(context, login.credential)
                         .with_extensions(sessions.extensions());
-                    authenticator
-                        .authenticate(request)
-                        .await
-                        .map(|response| (response.output, None))
+                    if let Some(peer) = peer_addr {
+                        request.extensions_mut().insert(peer);
+                    }
+                    authenticator.authenticate(request).await.map(|response| {
+                        let (identity, auth_extensions) = response.into_parts();
+                        (identity, None, auth_extensions)
+                    })
                 };
                 let opened = match authenticated {
-                    Ok((logic, previous))
+                    Ok((logic, previous, auth_extensions))
                         if !logic.subject_id.trim().is_empty() && logic.subject_id.len() <= 256 =>
                     {
                         sessions
-                            .create_session(logic.subject_id, sender.clone(), previous)
+                            .create_session_with_extensions(
+                                logic.subject_id,
+                                sender.clone(),
+                                previous,
+                                auth_extensions,
+                            )
                             .await
                     }
                     Ok(_) => Err(ErrorCode::AuthenticationFailed.into()),
