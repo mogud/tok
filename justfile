@@ -98,7 +98,7 @@ ownership-smoke:
 
 # 验证本地签名凭证、有效期和维护更换密钥后的失效
 resume-token-test:
-    cargo test -p tok-gateway player::resume_token --locked
+    cargo test -p tok-gateway logic::resume_token --locked
 
 # 验证真实 Redis 与三个独立进程间的跨网关恢复
 handoff-smoke:
@@ -127,11 +127,6 @@ nats-test:
     cargo test -p tok --test service_events --locked -- --ignored
     cargo test -p tok-session --test service_events --locked -- --ignored
     cargo test -p tok-gateway --test player_tcp --locked -- --ignored nats_independent_gateways
-
-# 需要开启 JetStream 的真实 NATS；TOK_TEST_JETSTREAM_URL 默认本机 14223
-jetstream-test:
-    cargo test -p tok-nats --test jetstream --locked -- --ignored
-    cargo test -p tok-protobuf --features nats --test jetstream --locked -- --ignored
 
 # 使用真实 NATS、TCP 与内部 RPC 验证转发与广播
 nats-smoke:

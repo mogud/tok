@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     ErrorCode,
-    logic::{Config, Reply, Task, test_executor::Executor},
+    logic::{
+        Config, Reply,
+        test_executor::{Executor, Task},
+    },
 };
 use std::{
     collections::BTreeMap,

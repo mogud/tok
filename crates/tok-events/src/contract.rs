@@ -1,6 +1,6 @@
-use crate::{DeliveryPolicy, Error};
+use crate::Error;
 
-/// 业务显式声明的事件类型；本地分发只使用类型及名称，不应用跨节点投递选项。
+/// 业务显式声明的事件类型；事件仅提供即时投递，持久化需求由存储层承担。
 pub trait Event: Send + Sync + 'static {
     /// 稳定事件名，使用 ASCII 字母、数字、点、短横线和下划线，最长 128 字节。
     const NAME: &'static str;
@@ -10,8 +10,6 @@ pub trait Event: Send + Sync + 'static {
     fn topic(&self) -> Result<crate::Topic, Error> {
         Ok(crate::Topic::default())
     }
-    /// 跨节点投递策略；Core NATS 当前只接受 Immediate。
-    const DELIVERY: DeliveryPolicy = DeliveryPolicy::Immediate;
 }
 
 /// 检查稳定事件名称，不从 Rust 类型名自动推导。
@@ -117,7 +115,7 @@ pub struct Envelope<E> {
     pub topic: crate::Topic,
     /// 同一次事件的稳定 ID；重复发送时保持不变。
     pub event_id: EventId,
-    /// 强类型业务载荷；投递策略由 E 声明。
+    /// 强类型业务载荷。
     pub payload: E,
     /// 显式传入的追踪头，默认不携带。
     pub trace_context: TraceContext,

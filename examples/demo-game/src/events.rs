@@ -115,7 +115,7 @@ pub async fn smoke(
     if login.error_code != 0 {
         return Err(std::io::Error::other("登录失败").into());
     }
-    bus.publish(&tok::protobuf::events::immediate(&Envelope::new(
+    bus.publish(&tok::protobuf::events::encode(&Envelope::new(
         EventId::generate(),
         AddValue {
             delta: 7,
@@ -154,7 +154,7 @@ pub async fn smoke(
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    bus.publish(&tok::protobuf::events::immediate(&Envelope::new(
+    bus.publish(&tok::protobuf::events::encode(&Envelope::new(
         EventId::generate(),
         ValueChanged {
             player_id: "4242".into(),

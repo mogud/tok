@@ -2,8 +2,8 @@
 use opentelemetry::trace::TracerProvider as _;
 use std::{sync::Arc, time::Duration};
 use tok_events::{
-    DeliveryPolicy, Envelope, Event, EventId, Handler, Message, Outcome, Publication, Publisher,
-    Subscriber, Task, TopicFilter, TraceContext,
+    Envelope, Event, EventId, Handler, Message, Outcome, Publication, Publisher, Subscriber, Task,
+    TopicFilter, TraceContext,
 };
 use tok_execution::{Context, Request, Response};
 use tokio_util::sync::CancellationToken;
@@ -96,18 +96,9 @@ async fn explicit_trace_precedes_request_span_and_empty_trace_uses_request_span(
             .oneshot(Request::new(context.clone(), message.clone()))
             .await
             .unwrap();
-        Publisher::publish(
-            &bus,
-            Request::new(
-                context.clone(),
-                Publication {
-                    message,
-                    delivery: DeliveryPolicy::Immediate,
-                },
-            ),
-        )
-        .await
-        .unwrap();
+        Publisher::publish(&bus, Request::new(context.clone(), Publication { message }))
+            .await
+            .unwrap();
         bus.publish_request_with(Request::new(context.clone(), envelope), |event| {
             Message::from_codec(event, &Codec).map_err(|error| match error {
                 tok_events::EncodeError::Event(error) => error,

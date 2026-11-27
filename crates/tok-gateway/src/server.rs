@@ -165,10 +165,12 @@ impl<I: GatewayIngress> Gateway<I> {
                         Ok(permit) => permit,
                         Err(_) => { metrics::counter!("tok_gateway_connections_rejected_total").increment(1); drop(connection); continue; }
                     };
+                    let active = ActiveConnectionGuard::new();
                     let ingress = Arc::clone(&self.ingress);
                     let signal = signal.child_token();
                     connections.spawn(self.supervisor.track(async move {
                         let _permit = permit;
+                        let _active = active;
                         if let Err(error) = ingress.connection(connection, signal).await {
                             tracing::debug!(error = %error, "网关连接已结束");
                         }
@@ -189,5 +191,19 @@ impl<I: GatewayIngress> Gateway<I> {
             outcome = outcome.and(Err(error));
         }
         outcome
+    }
+}
+
+struct ActiveConnectionGuard;
+impl ActiveConnectionGuard {
+    fn new() -> Self {
+        metrics::counter!("tok_gateway_connections_accepted_total").increment(1);
+        metrics::gauge!("tok_gateway_connections_active").increment(1.0);
+        Self
+    }
+}
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        metrics::gauge!("tok_gateway_connections_active").decrement(1.0);
     }
 }

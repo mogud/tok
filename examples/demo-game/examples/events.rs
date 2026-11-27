@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .dispatch(&mut state, Request::new(context()?, &event))
         .await?;
     // 仅传输适配需要编码，本地分发不会执行这一步。
-    let encoded = Arc::new(tok::protobuf::events::immediate(&event)?);
+    let encoded = Arc::new(tok::protobuf::events::encode(&event)?);
     events
         .receive(&mut state, Request::new(context()?, encoded))
         .await?;

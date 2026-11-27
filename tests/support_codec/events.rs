@@ -1,9 +1,9 @@
 //! 事件正文的 protobuf 便捷适配。
 #![allow(dead_code)]
 
-use tok_events::{DeliveryPolicy, EncodeError, Envelope, Error, Event, Message, Publication};
+use tok_events::{EncodeError, Envelope, Error, Event, Message, Publication};
 
-/// 编码事件正文并保留事件契约；投递策略由发布后端处理。
+/// 编码事件正文并保留事件契约。
 pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
     if event.payload.encoded_len() > 1_048_576 {
         return Err(Error::InvalidInput("事件正文超出上限"));
@@ -15,22 +15,16 @@ pub fn encode<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message,
     }
 }
 
-/// 编码即时事件，拒绝持久投递要求。
+/// 编码事件为消息（兼容测试调用入口）。
 pub fn immediate<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Message, Error> {
-    if E::DELIVERY != DeliveryPolicy::Immediate {
-        return Err(Error::Unsupported("Core NATS 不支持持久化"));
-    }
     encode(event)
 }
 
-/// 编码事件和业务指定的投递要求。
+/// 编码事件为传输无关发布对象。
 pub fn publication<E: Event + prost::Message>(event: &Envelope<E>) -> Result<Publication, Error> {
     let mut message = encode(event)?;
     message.trace_context = event.trace_context.clone();
-    Ok(Publication {
-        message,
-        delivery: E::DELIVERY,
-    })
+    Ok(Publication { message })
 }
 
 /// 为事件注册表安装 protobuf 解码器。

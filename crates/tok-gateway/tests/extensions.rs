@@ -129,11 +129,12 @@ impl extension::Factory for StateFactory {
 }
 struct Auth;
 impl Auth {
-    fn authenticate(&self, credential: String) -> logic::AuthenticationTask<'_> {
-        Box::pin(async move {
-            Ok(logic::AuthenticatedIdentity {
-                subject_id: credential,
-            })
+    fn authenticate(
+        &self,
+        credential: String,
+    ) -> tok_gateway::Result<logic::AuthenticatedIdentity> {
+        Ok(logic::AuthenticatedIdentity {
+            subject_id: credential,
         })
     }
 }
@@ -148,7 +149,7 @@ fn completed(reply: Reply) -> tok_execution::Response<Reply> {
 }
 struct Execution(Arc<Counts>);
 impl Executor for Execution {
-    fn execute_request(&self, request: Request<RequestInput>) -> logic::Task<'_> {
+    fn execute_request(&self, request: Request<RequestInput>) -> executor_support::Task<'_> {
         Box::pin(async move {
             assert_eq!(
                 request.extensions().get::<logic::ClientRequest>(),
@@ -215,7 +216,7 @@ impl Executor for Execution {
             }))
         })
     }
-    fn execute_event(&self, request: Request<EventInput>) -> logic::EventTask<'_> {
+    fn execute_event(&self, request: Request<EventInput>) -> executor_support::EventTask<'_> {
         Box::pin(async move {
             request
                 .extensions()
@@ -227,7 +228,7 @@ impl Executor for Execution {
             Ok(tok_execution::Response::new(None))
         })
     }
-    fn execute_timer(&self, request: Request<TimerInput>) -> logic::Task<'_> {
+    fn execute_timer(&self, request: Request<TimerInput>) -> executor_support::Task<'_> {
         Box::pin(async move {
             request
                 .extensions()
@@ -484,7 +485,6 @@ impl Fixture {
                                 assert_eq!(request.context.service().service_name, "gateway");
                                 assert!(request.extensions().get::<ManagerData>().is_some());
                                 Auth.authenticate(request.input)
-                                    .await
                                     .map(tok_execution::Response::new)
                             },
                         )),

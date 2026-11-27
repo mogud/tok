@@ -1,9 +1,14 @@
 //! 测试专用的借用式处理器适配；生产入口直接安装 Tower Service。
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 use tok_execution::{Request, Response};
-use tok_gateway::logic::{
-    self, EventInput, EventTask, Input, Output, Reply, RequestInput, Task, TimerInput,
+use tok_gateway::{
+    Result,
+    logic::{self, EventInput, Input, Output, Reply, RequestInput, TimerInput},
 };
+
+pub type Task<'a> = Pin<Box<dyn Future<Output = Result<Response<Reply>>> + Send + 'a>>;
+pub type EventTask<'a> =
+    Pin<Box<dyn Future<Output = Result<Response<Option<tok_session::TimerUpdate>>>> + Send + 'a>>;
 
 pub trait Executor: Send + Sync + 'static {
     fn execute_request(&self, request: Request<RequestInput>) -> Task<'_>;

@@ -1,14 +1,11 @@
-use crate::{DeliveryPolicy, EncodeError, Envelope, Event, Message, Task};
+use crate::{EncodeError, Envelope, Event, Message, Task};
 use tok_execution::{Request, Response};
 
-/// 传输无关的已编码发布，投递要求不因编码而丢失。
-/// 类型化构造采用事件声明的策略；直接构造时由调用方负责选择策略。
+/// 传输无关的已编码事件发布；事件仅提供即时投递，不承担持久化存储。
 #[derive(Clone, Debug)]
 pub struct Publication {
     /// 已编码事件。
     pub message: Message,
-    /// 业务要求的投递语义；后端不支持时必须明确拒绝。
-    pub delivery: DeliveryPolicy,
 }
 impl Publication {
     /// 使用业务选择的编码器构造发布，并保留具体编码错误。
@@ -17,17 +14,13 @@ impl Publication {
         codec: &C,
     ) -> Result<Self, EncodeError<C::Error>> {
         let message = Message::from_codec(event, codec)?;
-        Ok(Self {
-            message,
-            delivery: E::DELIVERY,
-        })
+        Ok(Self { message })
     }
 }
 
 /// 事件传输的发布契约；原请求范围与本地扩展交由实现接续。
 ///
-/// 即时发布成功表示后端接受；持久发布成功表示后端按其配置确认存储，
-/// 不表示订阅者已完成处理。不支持的持久化不得降级为即时投递。
+/// 即时发布成功仅表示后端接受，不表示订阅者已完成处理；持久化需求由存储层承担。
 pub trait Publisher: Send + Sync {
     /// 发布一条已编码事件，返回协议终端结果，不表示订阅者业务完成。
     fn publish(&self, request: Request<Publication>) -> Task<'_, Response<()>>;
