@@ -269,6 +269,11 @@ impl LogicRouter {
         &mut self.registry
     }
 
+    /// 消费路由器并返回底层 `HandlerRegistry`。
+    pub fn into_registry(self) -> HandlerRegistry {
+        self.registry
+    }
+
     /// 转换为标准的玩家逻辑 RPC Tower `Service`。
     pub fn into_service(
         self,

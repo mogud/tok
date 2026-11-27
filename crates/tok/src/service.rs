@@ -67,6 +67,7 @@ pub struct ServiceContext {
     init: lifecycle::Init,
     config: Arc<AppConfig>,
     directory: Arc<dyn ServiceDirectory>,
+    locks: Option<Arc<dyn tok_core::lock::Backend>>,
 }
 
 impl ServiceContext {
@@ -74,11 +75,13 @@ impl ServiceContext {
         init: lifecycle::Init,
         config: Arc<AppConfig>,
         directory: Arc<dyn ServiceDirectory>,
+        locks: Option<Arc<dyn tok_core::lock::Backend>>,
     ) -> Self {
         Self {
             init,
             config,
             directory,
+            locks,
         }
     }
 
@@ -95,6 +98,11 @@ impl ServiceContext {
     /// 业务调用使用的服务发现查询目录。
     pub fn directory(&self) -> Arc<dyn ServiceDirectory> {
         Arc::clone(&self.directory)
+    }
+
+    /// 进程级注入的请求锁后端（通过 `Application::with_lock_backend` 配置）。
+    pub fn locks(&self) -> Option<Arc<dyn tok_core::lock::Backend>> {
+        self.locks.clone()
     }
 
     /// 当前服务的网络端点绑定信息（无端点后台服务为 `None`）。
@@ -161,6 +169,22 @@ impl ServiceContext {
             })?;
         binding.install(&self.init, handler)?;
         Ok(())
+    }
+
+    /// 使用进程级请求锁后端包装 [`crate::router::PublicRouter`] 并安装为普通业务 RPC 处理链。
+    ///
+    /// 要求应用已通过 `Application::with_lock_backend` 注入锁后端，且 `Service::declare` 已声明 `decl.public_rpc()`。
+    pub fn install_locked_public_rpc(
+        &self,
+        router: crate::router::PublicRouter,
+    ) -> Result<(), BoxError> {
+        let locks = self.locks().ok_or_else(|| {
+            std::io::Error::other(
+                "缺少进程级请求锁后端；请在组装时调用 Application::with_lock_backend",
+            )
+        })?;
+        let handler = router.into_locked_service(locks, &self.identity().service_name)?;
+        self.install_public_rpc(handler)
     }
 
     /// 安装玩家逻辑会话 RPC 处理链（需在 `declare` 中声明 `decl.logic_rpc()`）。

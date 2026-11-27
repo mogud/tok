@@ -138,6 +138,7 @@ pub struct Application {
     service_directory: Arc<dyn ServiceDirectory>,
     registry: Arc<dyn ServiceRegistry>,
     redis: Option<Arc<RedisDirectory>>,
+    lock_backend: Option<Arc<dyn tok_core::lock::Backend>>,
 }
 
 // 即使调用者丢弃运行 future，也撤销目录并通知服务；JoinSet 随后中止任务。
@@ -210,7 +211,14 @@ impl Application {
             service_directory,
             registry,
             redis,
+            lock_backend: None,
         })
+    }
+
+    /// 注入进程级请求锁后端（如 Memory 或 Redis），供 `ServiceContext::locks()` 与 `install_locked_public_rpc` 使用。
+    pub fn with_lock_backend(mut self, backend: Arc<dyn tok_core::lock::Backend>) -> Self {
+        self.lock_backend = Some(backend);
+        self
     }
 
     /// 按统一 [`crate::service::Service`] 契约挂载业务服务（公共服务、玩家逻辑服务、网关或后台服务均用同一入口）。
@@ -302,6 +310,7 @@ impl Application {
         let service = Arc::new(service);
         let config = Arc::new(self.config.clone());
         let directory = Arc::clone(&self.service_directory);
+        let locks = self.lock_backend.clone();
         let public_bindings = Arc::new(public_bindings);
         let logic_bindings = Arc::new(logic_bindings);
 
@@ -311,6 +320,7 @@ impl Application {
                 let service = Arc::clone(&service);
                 let config = Arc::clone(&config);
                 let directory = Arc::clone(&directory);
+                let locks = locks.clone();
                 let public_bindings = Arc::clone(&public_bindings);
                 let logic_bindings = Arc::clone(&logic_bindings);
                 Box::pin(async move {
@@ -344,7 +354,8 @@ impl Application {
                         init.identity.clone(),
                         Arc::clone(&config),
                     );
-                    let mut ctx = crate::service::ServiceContext::new(init, config, directory);
+                    let mut ctx =
+                        crate::service::ServiceContext::new(init, config, directory, locks);
                     Arc::clone(&service).setup(&mut ctx).await?;
 
                     if let Some(binding) = public_binding

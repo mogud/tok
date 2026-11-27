@@ -1,4 +1,5 @@
-//! 公会公共服务示例：单一 `Service` 结构体同时承载业务状态、`#[tok::public_service]` 自动路由与 `tok::Service` 生命周期。
+//! 公会公共服务示例：单一无字段 `Service` 结构体，借助 `#[tok::public_service]` 自动路由与
+//! 应用注入的进程级请求锁后端完成声明式装配。
 
 use crate::protocol::v1::{GetGuildRequest, GetGuildResponse};
 use std::sync::Arc;
@@ -31,16 +32,7 @@ impl From<Error> for Status {
 }
 
 /// 统一实现 `tok::Service` 的公会公共服务单元。
-pub struct Service {
-    locks: Arc<dyn tok::core::lock::Backend>,
-}
-
-impl Service {
-    /// 使用指定请求锁后端创建公会服务。
-    pub fn new(locks: Arc<dyn tok::core::lock::Backend>) -> Self {
-        Self { locks }
-    }
-}
+pub struct Service;
 
 #[tok::public_service]
 impl Service {
@@ -59,12 +51,6 @@ impl Service {
     }
 }
 
-/// 返回由 `#[tok::public_service]` 自动生成的公会路由表，可供本地直接分发或 RPC 入口共用。
-pub fn router() -> Result<tok::PublicRouter, BoxError> {
-    let locks: Arc<dyn tok::core::lock::Backend> = Arc::new(tok::infra::locks::Memory::new(64)?);
-    Ok(Arc::new(Service::new(locks)).public_router()?)
-}
-
 impl tok::Service for Service {
     fn declare(&self, decl: &mut ServiceDecl) {
         decl.public_rpc();
@@ -74,12 +60,6 @@ impl tok::Service for Service {
         self: Arc<Self>,
         ctx: &'a mut ServiceContext,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
-        Box::pin(async move {
-            let locks = Arc::clone(&self.locks);
-            let router = self.public_router()?;
-            let handler = router.into_locked_service(locks, &ctx.identity().service_name)?;
-            ctx.install_public_rpc(handler)?;
-            Ok(())
-        })
+        Box::pin(async move { ctx.install_locked_public_rpc(self.public_router()?) })
     }
 }

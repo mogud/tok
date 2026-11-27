@@ -9,7 +9,7 @@ use demo_game::{
     },
 };
 use prost::Message as _;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tok::{
     core::Identity,
     execution::{Context, Request},
@@ -21,7 +21,7 @@ use tower::{ServiceBuilder, ServiceExt as _};
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let router = guild::router()?.into_service();
+    let router = Arc::new(guild::Service).public_router()?.into_service();
     let context = Context::new(
         Identity {
             node_id: "local".into(),
