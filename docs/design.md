@@ -150,7 +150,7 @@ Memory 服务发现用于单进程，Redis 用于多进程开发，Kubernetes Se
 
 node_id 在部署范围内唯一，活动实例及重启代次单独检查；旧进程不得修改新实例注册。端点 address 是监听地址，advertise_address 是发布地址；通配监听地址不能直接对外发布。服务完成初始化和依赖就绪后发布，退出撤销，失败按监督规则收束。
 
-同一个游戏二进制在每个平台分别构建，按 TOML 启用不同服务。共享监听与业务服务分开管理；同一 protobuf 服务不能在一个端点重复绑定。HTTP/WebSocket/KCP 等是可扩展适配目标，不代表已经实现。现有开发接入为明文 TCP，TLS/DTLS 或消息安全方案后续单独选型，恢复不迁移旧连接的流量密钥。
+同一个游戏二进制在每个平台分别构建，按 TOML 启用不同服务。共享监听与业务服务分开管理；同一 protobuf 服务不能在一个端点重复绑定。HTTP/WebSocket/KCP 等是可扩展适配目标，不代表已经实现。现有开发接入默认明文 TCP，启用 `tls` feature 后可通过 `tok-gateway::transport::tls::TlsIngress` 接入基于 `rustls::ServerConfig` 的有界 TLS 握手（在受监督连接任务内执行，不阻塞 accept 循环），恢复不迁移旧连接的流量密钥；DTLS 或消息级安全方案后续按场景需求单独选型。
 
 Kubernetes 配置可校验但后端未实现，部署目录尚无可运行清单。生产发现、安全、Redis Cluster、Scene 和存储等在本轮核心校正后继续推进。
 

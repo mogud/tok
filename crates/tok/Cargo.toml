@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+tls = ["tok-gateway/tls"]
+
 [dependencies]
 tok-core.workspace = true
 tok-session.workspace = true
