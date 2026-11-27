@@ -27,7 +27,7 @@
 
 | Crate | 当前职责与审查关注点 |
 | --- | --- |
-| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 纯网关接入组件库（通用运行器、传输抽象、可选 `tls` 接入包装 `TlsIngress`、帧编解码、认证链及泛型异步流 `logic` / `scene` 接入组件）；2026-11-27 已完成逻辑会话下沉、TLS 与 Scene 最小闭环，整体边界待使用者最终确认。 |
+| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 纯网关接入组件库（通用运行器、TCP/可选 `kcp` 传输抽象、可选 `tls` 接入包装 `TlsIngress`、帧编解码、认证链及泛型异步流 `logic` / `scene` 接入组件）；2026-11-27 已完成逻辑会话下沉、TLS、Scene 最小闭环与 KCP 传输适配，整体边界待使用者最终确认。 |
 | [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。

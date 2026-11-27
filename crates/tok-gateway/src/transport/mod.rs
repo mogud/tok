@@ -1,5 +1,7 @@
-//! 统一 Gateway 的传输接入契约，默认提供 TCP 监听适配，启用 `tls` feature 后提供 TLS 接入包装。
+//! 统一 Gateway 的传输接入契约，默认提供 TCP 监听适配，按 feature 可选启用 TLS 与 KCP 传输。
 
+#[cfg(feature = "kcp")]
+pub mod kcp;
 #[cfg(feature = "tls")]
 pub mod tls;
 
