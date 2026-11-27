@@ -16,6 +16,8 @@ pub mod logic;
 mod message;
 pub mod ownership;
 pub mod resume_token;
+/// 面向局内战斗服与大世界场景的轻量会话契约、令牌与双向驱动。
+pub mod scene;
 mod session;
 mod timer;
 

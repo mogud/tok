@@ -120,7 +120,7 @@ Core NATS 即时发布成功只表示客户端接受，不代表 broker 接收�
 
 通用 gateway 负责传输接入、连接和任务容量、监督与退出；接入组件负责协议及自身会话状态机。组件的请求处理和服务通信通过可组合的 Tower Service / Layer 安装，内置转发只是可替换的默认实现。`tok` 使用与其他服务相同的工厂、生命周期与处理链装配方式，不再建立一套 gateway 专属业务处理协议。目标契约见[网关处理链校正](service-runtime.md#网关处理链与组装校正)，当前差异和实施范围见[专项计划](implementation-plan.md#网关处理链与服务通信校正)。
 
-logic 是 gateway 的具体接入组件：取得可信主体身份和所有权、维护逻辑 session、串行驱动 logic 业务服务。scene 是未来的场景接入扩展，用于面向场景服务的异步消息转发；具体 session 与通信通道的关系以未来设计为准，不要求复用 logic 的所有权或执行语义。scene 可以承载房间、地图等不同游戏概念，不限定实时性。
+logic 是 gateway 的局外接入组件：取得可信主体身份和所有权、维护逻辑 session、串行驱动无状态 logic 业务服务。scene 是局内场景接入组件：与 logic 完全正交，通过本地 HMAC 令牌（`SceneTokenCodec`）验证入场目标，复用同一套 `tok_gateway::scene::Ingress<C>` 接入协议与 `tok_session::scene::ScenePipeline`（Tower `Service<Request<SceneEvent>>`），同时支持**静态绑定/战斗服直连模式**（极致延迟）与**网关侧 `switch_target` 动态热切流模式**（无缝大世界，客户端不断链）。scene 可以承载房间、副本、战场或大世界区块等不同概念。
 
 logic 业务无状态指执行能力不依赖每个主体的常驻业务实例，不代表业务数据不存在或不能使用读缓存。客户端请求、timer 和转发事件经有效 session FIFO 驱动；业务需要遵守该写入约定，所有权变化或远程超时仍有既定竞态窗口。转发事件按正文选目标，通知直接进入客户端下行，不执行 logic 业务。普通公共服务独立于此入口；其未来 reminder 与 session timer 分别设计，目前尚未实现。
 
