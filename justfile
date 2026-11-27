@@ -21,6 +21,10 @@ execution-layer-bench:
 lifecycle-smoke:
     cargo run -p demo-game --example lifecycle --locked
 
+# 验证公共服务 Reminder、生命周期监督、执行保护与请求级锁协同，不绑定端口
+reminder-smoke:
+    cargo run -p demo-game --example reminder --locked
+
 # 执行 workspace 测试
 test:
     cargo test --workspace --locked
