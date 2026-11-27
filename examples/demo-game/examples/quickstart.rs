@@ -42,7 +42,10 @@ use tower::service_fn;
 struct EchoGateway;
 
 impl Service for EchoGateway {
-    fn setup<'a>(&'a self, ctx: &'a mut ServiceContext) -> BoxFuture<'a, Result<(), BoxError>> {
+    fn setup<'a>(
+        self: Arc<Self>,
+        ctx: &'a mut ServiceContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
             let authenticator = auth::Service::new(service_fn(|req: Request<String>| async move {
                 Ok::<_, GatewayError>(Response::new(AuthenticatedIdentity {
@@ -80,7 +83,7 @@ impl Service for EchoGateway {
         })
     }
 
-    fn on_stop<'a>(&'a self, ctx: &'a StopContext) -> BoxFuture<'a, Result<(), BoxError>> {
+    fn on_stop<'a>(self: Arc<Self>, ctx: &'a StopContext) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
             println!("[{}] 优雅停服清理完成", ctx.identity().service_name);
             Ok(())
@@ -94,7 +97,10 @@ struct WelcomeReminder {
 }
 
 impl Service for WelcomeReminder {
-    fn setup<'a>(&'a self, ctx: &'a mut ServiceContext) -> BoxFuture<'a, Result<(), BoxError>> {
+    fn setup<'a>(
+        self: Arc<Self>,
+        ctx: &'a mut ServiceContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
             let service = ReminderService::new(Arc::new(MemoryStore::new()));
             let now_ms = SystemClock.now_ms();
