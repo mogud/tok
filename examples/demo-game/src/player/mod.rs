@@ -1,14 +1,15 @@
-//! 显式注册 player 业务消息，身份来自网关调用上下文。
+//! 玩家逻辑服务示例：使用 `#[tok::logic_service]` 与 `#[tok::route]` 自动注册消息路由，
+//! 并结合内部 timer 与本地事件完成服务端权威生产逻辑。
 
-use tok::protobuf::session::EventRegistryExt as _;
-use tok::protobuf::session::RegistryExt as _;
 mod production;
 
-use crate::protocol::GameMessage;
-use crate::protocol::v1::{
-    GetGuildRequest, GetGuildResponse, GetPlayerRequest, GetPlayerResponse, ProductionFinished,
-    QueryGuildRequest, QueryGuildResponse, SetPlayerRequest, SetPlayerResponse,
-    StartProductionRequest, StartProductionResponse,
+use crate::protocol::{
+    GameMessage,
+    v1::{
+        GetGuildRequest, GetGuildResponse, GetPlayerRequest, GetPlayerResponse, ProductionFinished,
+        QueryGuildRequest, QueryGuildResponse, SetPlayerRequest, SetPlayerResponse,
+        StartProductionRequest, StartProductionResponse,
+    },
 };
 use prost::Message;
 use std::{
@@ -16,13 +17,18 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tok::grpc::Client;
 use tok::{
-    core::ServiceDirectory,
-    session::logic::rpc::{
-        CallContext, HandlerRegistry, HandlerReply, protocol::internal::v1::Payload, tonic::Status,
+    LogicCtx, LogicRouter, ServiceContext, ServiceDecl,
+    core::{BoxFuture, ServiceDirectory},
+    grpc::Client,
+    lifecycle::task::BoxError,
+    protobuf::session::{EventRegistryExt as _, TimerRegistryExt as _},
+    session::{
+        TimerSpec, TimerUpdate,
+        logic::rpc::{
+            CallContext, HandlerRegistry, protocol::internal::v1::Payload, tonic::Status,
+        },
     },
-    session::{TimerSpec, TimerUpdate},
 };
 use tokio::sync::Mutex;
 
@@ -33,6 +39,7 @@ pub struct State {
     capacity: usize,
     values: Mutex<BTreeMap<u64, PlayerState>>,
 }
+
 #[derive(Clone, Copy, Default)]
 struct PlayerState {
     value: i64,
@@ -65,163 +72,177 @@ impl State {
     }
 }
 
-/// 统一实现 `tok::Service` 的玩家逻辑服务单元：声明玩家逻辑 RPC 并在 `setup` 中安装处理链。
-pub struct Service {
-    capacity: usize,
+fn parse_player_id(raw: &str) -> Result<u64, Status> {
+    raw.parse::<u64>()
+        .map_err(|_| Status::invalid_argument("示例玩家 ID 必须为整数"))
 }
 
-impl Service {
-    /// 创建具有指定内存状态容量的玩家逻辑服务。
-    pub fn new(capacity: usize) -> Self {
-        Self { capacity }
-    }
-}
-
-impl tok::Service for Service {
-    fn declare(&self, decl: &mut tok::ServiceDecl) {
-        decl.logic_rpc();
-    }
-
-    fn setup<'a>(
-        self: Arc<Self>,
-        ctx: &'a mut tok::ServiceContext,
-    ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
-        Box::pin(async move {
-            let state = Arc::new(State::new(self.capacity)?);
-            let handlers = handlers(state, ctx.directory())?;
-            ctx.install_logic_rpc(handlers.into_service())?;
-            Ok(())
-        })
-    }
-}
-
-fn subject_id(context: &CallContext) -> Result<u64, Status> {
-    context
+fn call_player_id(context: &CallContext) -> Result<u64, Status> {
+    let raw = context
         .session
         .as_ref()
         .ok_or_else(|| Status::failed_precondition("缺少玩家会话"))?
         .subject_id
-        .parse::<u64>()
-        .map_err(|_| Status::invalid_argument("示例玩家 ID 必须为整数"))
+        .as_str();
+    parse_player_id(raw)
 }
 
-/// 注册示例玩家请求，以上下文中的会话身份选择玩家。
-pub fn handlers(
+struct PlayerRuntime {
     state: Arc<State>,
     directory: Arc<dyn ServiceDirectory>,
-) -> Result<HandlerRegistry, tok::session::logic::rpc::Error> {
-    let mut registry = HandlerRegistry::new();
-    registry.register_with_timers(
-        GetPlayerRequest::MESSAGE_ID,
-        GetPlayerResponse::MESSAGE_ID,
-        {
-            let state = Arc::clone(&state);
-            move |execution_request: tok::execution::Request<(
-                tok::session::logic::rpc::CallContext,
-                GetPlayerRequest,
-            )>| {
-                let (context, _request) = execution_request.input;
-                let state = Arc::clone(&state);
-                async move {
-                    let subject_id = subject_id(&context)?;
-                    let stored = state
-                        .values
-                        .lock()
-                        .await
-                        .get(&subject_id)
-                        .copied()
-                        .unwrap_or_default();
-                    Ok(tok::execution::Response::new(HandlerReply {
-                        message: GetPlayerResponse {
-                            player_id: subject_id,
-                            value: stored.value,
+    guild_client: tok::message::rpc::Client,
+}
+
+#[tok::logic_service]
+impl PlayerRuntime {
+    #[tok::route(timers)]
+    async fn get_player(
+        &self,
+        ctx: LogicCtx,
+        _req: GetPlayerRequest,
+    ) -> Result<(GetPlayerResponse, Option<TimerUpdate>), Status> {
+        let player_id = parse_player_id(ctx.subject_id()?)?;
+        let stored = self
+            .state
+            .values
+            .lock()
+            .await
+            .get(&player_id)
+            .copied()
+            .unwrap_or_default();
+        let timers = TimerUpdate::ReplaceAll(
+            stored
+                .production_due
+                .into_iter()
+                .map(production_spec)
+                .collect(),
+        );
+        Ok((
+            GetPlayerResponse {
+                player_id,
+                value: stored.value,
+            },
+            Some(timers),
+        ))
+    }
+
+    #[tok::route]
+    async fn set_player(
+        &self,
+        ctx: LogicCtx,
+        req: SetPlayerRequest,
+    ) -> Result<SetPlayerResponse, Status> {
+        let player_id = parse_player_id(ctx.subject_id()?)?;
+        let mut values = self.state.values.lock().await;
+        if !values.contains_key(&player_id) && values.len() >= self.state.capacity {
+            return Err(Status::resource_exhausted("示例存储容量已满"));
+        }
+        values.entry(player_id).or_default().value = req.value;
+        Ok(SetPlayerResponse {
+            player_id,
+            value: req.value,
+        })
+    }
+
+    #[tok::route(timers)]
+    async fn start_production(
+        &self,
+        ctx: LogicCtx,
+        _req: StartProductionRequest,
+    ) -> Result<(StartProductionResponse, Option<TimerUpdate>), Status> {
+        let id = parse_player_id(ctx.subject_id()?)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Status::internal("系统时钟无效"))?
+            .as_millis() as i64;
+        let due = now + PRODUCTION_TIME_MS;
+        let mut values = self.state.values.lock().await;
+        if !values.contains_key(&id) && values.len() >= self.state.capacity {
+            return Err(Status::resource_exhausted("示例存储容量已满"));
+        }
+        values.entry(id).or_default().production_due = Some(due);
+        Ok((
+            StartProductionResponse {},
+            Some(TimerUpdate::Patch {
+                upsert: vec![production_spec(due)],
+                cancel: vec![],
+            }),
+        ))
+    }
+
+    #[tok::route]
+    async fn query_guild(
+        &self,
+        ctx: LogicCtx,
+        req: QueryGuildRequest,
+    ) -> Result<QueryGuildResponse, Status> {
+        let target =
+            tok::infra::routing::route(self.directory.as_ref(), "guild", &req.guild_id.to_string())
+                .map_err(|_| Status::unavailable("公会服务不可用"))?;
+        let response = self
+            .guild_client
+            .call(
+                &target,
+                tok::execution::Request::from_parts(
+                    ctx.execution().clone(),
+                    (
+                        tok::message::rpc::CallContext {
+                            node_id: target.node_id.clone(),
+                            service_name: target.service_name.clone(),
+                            bid: Some(req.guild_id.to_string()),
+                            request_id: ctx.call().request_id,
                         },
-                        timers: Some(TimerUpdate::ReplaceAll(
-                            stored
-                                .production_due
-                                .into_iter()
-                                .map(production_spec)
-                                .collect(),
-                        )),
-                    }))
-                }
-            }
-        },
-    )?;
-    registry.register(
-        SetPlayerRequest::MESSAGE_ID,
-        SetPlayerResponse::MESSAGE_ID,
-        {
-            let state = Arc::clone(&state);
-            move |execution_request: tok::execution::Request<(
-                tok::session::logic::rpc::CallContext,
-                SetPlayerRequest,
-            )>| {
-                let (context, request) = execution_request.input;
-                let state = Arc::clone(&state);
-                async move {
-                    let subject_id = subject_id(&context)?;
-                    let mut values = state.values.lock().await;
-                    if !values.contains_key(&subject_id) && values.len() >= state.capacity {
-                        return Err(Status::resource_exhausted("示例存储容量已满"));
-                    }
-                    values.entry(subject_id).or_default().value = request.value;
-                    Ok(tok::execution::Response::new(SetPlayerResponse {
-                        player_id: subject_id,
-                        value: request.value,
-                    }))
-                }
-            }
-        },
-    )?;
-    registry.register_with_timers(
-        StartProductionRequest::MESSAGE_ID,
-        StartProductionResponse::MESSAGE_ID,
-        {
-            let state = Arc::clone(&state);
-            move |execution_request: tok::execution::Request<(
-                tok::session::logic::rpc::CallContext,
-                StartProductionRequest,
-            )>| {
-                let (context, _request) = execution_request.input;
-                let state = Arc::clone(&state);
-                async move {
-                    let id = subject_id(&context)?;
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|_| Status::internal("系统时钟无效"))?
-                        .as_millis() as i64;
-                    let due = now + PRODUCTION_TIME_MS;
-                    let mut values = state.values.lock().await;
-                    if !values.contains_key(&id) && values.len() >= state.capacity {
-                        return Err(Status::resource_exhausted("示例存储容量已满"));
-                    }
-                    values.entry(id).or_default().production_due = Some(due);
-                    Ok(tok::execution::Response::new(HandlerReply {
-                        message: StartProductionResponse {},
-                        timers: Some(TimerUpdate::Patch {
-                            upsert: vec![production_spec(due)],
-                            cancel: vec![],
-                        }),
-                    }))
-                }
-            }
-        },
-    )?;
+                        Payload {
+                            message_id: GetGuildRequest::MESSAGE_ID,
+                            body: GetGuildRequest {
+                                guild_id: req.guild_id,
+                            }
+                            .encode_to_vec(),
+                        },
+                    ),
+                    ctx.extensions().clone(),
+                ),
+            )
+            .await?;
+        let payload = response
+            .output
+            .payload
+            .ok_or_else(|| Status::internal("公会回应缺少消息正文"))?;
+        let body = GetGuildResponse::decode(payload.body.as_slice())
+            .map_err(|_| Status::internal("公会回应解码失败"))?;
+        Ok(QueryGuildResponse {
+            guild_id: body.guild_id,
+        })
+    }
+}
+
+fn build_router(
+    state: Arc<State>,
+    directory: Arc<dyn ServiceDirectory>,
+) -> Result<LogicRouter, tok::session::logic::rpc::Error> {
+    let guild_client =
+        tok::message::rpc::Client::new(Arc::new(Client::new(Duration::from_secs(2), 16)?));
+    let mut router = Arc::new(PlayerRuntime {
+        state: Arc::clone(&state),
+        directory,
+        guild_client,
+    })
+    .logic_router()?;
+
     let production = Arc::new(
         production::dispatcher()
             .map_err(|error| tok::session::logic::rpc::Error::Configuration(error.to_string()))?,
     );
-    let events_state = Arc::clone(&state);
-    registry.register_timer_service(
+    let timer_state = Arc::clone(&state);
+    router.registry_mut().register_timer_service(
         ProductionFinished::MESSAGE_ID,
         tok::session::logic::rpc::tower::service_fn(
             move |request: tok::execution::Request<(CallContext, ProductionFinished)>| {
                 let (execution, (context, _), extensions) = request.into_parts();
-                let state = Arc::clone(&state);
+                let state = Arc::clone(&timer_state);
                 let production = Arc::clone(&production);
                 async move {
-                    let id = subject_id(&context)?;
+                    let id = call_player_id(&context)?;
                     let mut values = state.values.lock().await;
                     if !values.contains_key(&id) && values.len() >= state.capacity {
                         return Err(Status::resource_exhausted("示例存储容量已满"));
@@ -254,81 +275,65 @@ pub fn handlers(
             },
         ),
     )?;
-    registry.register_event::<crate::events::AddValue, _>(move |request| {
-        let context = request.input.state;
-        let event = &request.input.event.payload;
-        let state = Arc::clone(&events_state);
-        Box::pin(async move {
-            let id = subject_id(context)?;
-            let mut values = state.values.lock().await;
-            if !values.contains_key(&id) && values.len() >= state.capacity {
-                return Err(Status::resource_exhausted("示例存储容量已满"));
-            }
-            let stored = values.entry(id).or_default();
-            stored.value = stored
-                .value
-                .checked_add(event.delta)
-                .ok_or_else(|| Status::out_of_range("事件产出溢出"))?;
-            Ok(tok::execution::Response::new(None))
-        })
-    })?;
-    let client = tok::message::rpc::Client::new(Arc::new(Client::new(Duration::from_secs(2), 16)?));
-    registry.register(
-        QueryGuildRequest::MESSAGE_ID,
-        QueryGuildResponse::MESSAGE_ID,
-        move |execution_request: tok::execution::Request<(
-            tok::session::logic::rpc::CallContext,
-            QueryGuildRequest,
-        )>| {
-            let (execution, (context, request), extensions) = execution_request.into_parts();
-            let directory = Arc::clone(&directory);
-            let client = client.clone();
-            async move {
-                let target = tok::infra::routing::route(
-                    directory.as_ref(),
-                    "guild",
-                    &request.guild_id.to_string(),
-                )
-                .map_err(|_| Status::unavailable("公会服务不可用"))?;
-                let response = client
-                    .call(
-                        &target,
-                        tok::execution::Request::from_parts(
-                            execution,
-                            (
-                                tok::message::rpc::CallContext {
-                                    node_id: target.node_id.clone(),
-                                    service_name: target.service_name.clone(),
-                                    bid: Some(request.guild_id.to_string()),
-                                    request_id: context.request_id,
-                                },
-                                Payload {
-                                    message_id: GetGuildRequest::MESSAGE_ID,
-                                    body: GetGuildRequest {
-                                        guild_id: request.guild_id,
-                                    }
-                                    .encode_to_vec(),
-                                },
-                            ),
-                            extensions,
-                        ),
-                    )
-                    .await?;
-                let (response, extensions) = response.into_parts();
-                let payload = response
-                    .payload
-                    .ok_or_else(|| Status::internal("公会回应缺少消息正文"))?;
-                let body = GetGuildResponse::decode(payload.body.as_slice())
-                    .map_err(|_| Status::internal("公会回应解码失败"))?;
-                Ok(tok::execution::Response::from_parts(
-                    QueryGuildResponse {
-                        guild_id: body.guild_id,
-                    },
-                    extensions,
-                ))
-            }
-        },
-    )?;
-    Ok(registry)
+
+    router
+        .registry_mut()
+        .register_event::<crate::events::AddValue, _>(move |request| {
+            let context = request.input.state;
+            let event = &request.input.event.payload;
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                let id = call_player_id(context)?;
+                let mut values = state.values.lock().await;
+                if !values.contains_key(&id) && values.len() >= state.capacity {
+                    return Err(Status::resource_exhausted("示例存储容量已满"));
+                }
+                let stored = values.entry(id).or_default();
+                stored.value = stored
+                    .value
+                    .checked_add(event.delta)
+                    .ok_or_else(|| Status::out_of_range("事件产出溢出"))?;
+                Ok(tok::execution::Response::new(None))
+            })
+        })?;
+
+    Ok(router)
 }
-use tok::protobuf::session::TimerRegistryExt as _;
+
+/// 统一实现 `tok::Service` 的玩家逻辑服务单元。
+pub struct Service {
+    capacity: usize,
+}
+
+impl Service {
+    /// 创建具有指定内存状态容量的玩家逻辑服务。
+    pub fn new(capacity: usize) -> Self {
+        Self { capacity }
+    }
+}
+
+impl tok::Service for Service {
+    fn declare(&self, decl: &mut ServiceDecl) {
+        decl.logic_rpc();
+    }
+
+    fn setup<'a>(
+        self: Arc<Self>,
+        ctx: &'a mut ServiceContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            let state = Arc::new(State::new(self.capacity)?);
+            let router = build_router(state, ctx.directory())?;
+            ctx.install_logic_rpc(router.into_service())?;
+            Ok(())
+        })
+    }
+}
+
+/// 构造玩家逻辑处理表（供集成测试直接本地调用）。
+pub fn handlers(
+    state: Arc<State>,
+    directory: Arc<dyn ServiceDirectory>,
+) -> Result<HandlerRegistry, tok::session::logic::rpc::Error> {
+    Ok(build_router(state, directory)?.into_registry())
+}

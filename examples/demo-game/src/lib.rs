@@ -17,7 +17,6 @@ use tok::{
     AppConfig,
     application::Application,
     core::ServiceDirectory,
-    lifecycle::{Init, InitFuture, task::Task},
     message::rpc::CallContext as BusinessContext,
     observability::Error,
     session::SessionIdentity,
@@ -34,7 +33,7 @@ pub fn application_with_locks(
     config: AppConfig,
     locks: Arc<dyn tok::core::lock::Backend>,
 ) -> Result<Application, Error> {
-    let mut app = Application::new(config.clone())?;
+    let mut app = Application::new(config.clone())?.with_lock_backend(locks);
     let ownership: Arc<dyn tok::session::ownership::Store> = match config.ownership {
         tok::OwnershipBackend::Memory => Arc::new(tok::infra::ownership::MemoryOwnership::new(
             config.logic_gateway.max_sessions,
@@ -120,17 +119,19 @@ pub fn application_with_locks(
     if let Some(events) = config.events.clone() {
         ingress = ingress.with_events(events);
     }
-    app.register_factory("player-ingress", ingress)?;
+    app.mount("player-ingress", ingress)?;
 
-    // 自定义 protobuf 服务沿用同一 Factory 生命周期；端点由 Application 按配置合并。
-    app.register_factory("gateway-rpc", |init: Init| -> InitFuture {
-        Box::pin(async move {
-            Ok(Box::pin(async move {
-                init.service.cancellation().cancelled().await;
-                Ok(())
-            }) as Task)
-        })
-    })?;
+    // 交接内部 gRPC 端点服务同样通过统一 `app.mount` 接入应用生命周期。
+    struct GatewayRpcService;
+    impl tok::Service for GatewayRpcService {
+        fn setup<'a>(
+            self: Arc<Self>,
+            _ctx: &'a mut tok::ServiceContext,
+        ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    app.mount("gateway-rpc", GatewayRpcService)?;
     for service in config
         .services
         .iter()
@@ -140,7 +141,7 @@ pub fn application_with_locks(
     }
     let capacity = config.logic_gateway.max_sessions;
     app.mount("player", player::Service::new(capacity))?;
-    app.mount("guild", guild::Service::new(locks))?;
+    app.mount("guild", guild::Service)?;
     Ok(app)
 }
 

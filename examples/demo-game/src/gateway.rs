@@ -2,13 +2,13 @@
 
 mod middleware;
 use std::{sync::Arc, time::Duration};
-use tok::core::Identity as SessionOwner;
+use tok::core::{BoxFuture, Identity as SessionOwner};
 use tok::{
-    application::Binding,
+    ServiceContext,
     gateway::{ErrorCode, Gateway, logic},
     grpc::Client,
     infra::routing::RendezvousRouter,
-    lifecycle::{Factory, Init, InitFuture, task::Task},
+    lifecycle::task::BoxError,
     session::ownership::Store as OwnershipStore,
 };
 
@@ -72,23 +72,21 @@ impl PlayerIngressFactory {
         self
     }
 }
-impl Factory for PlayerIngressFactory {
-    fn initialize(&self, init: Init) -> InitFuture {
-        let config = self.config.clone();
-        let ownership = Arc::clone(&self.ownership);
-        let tokens = self.tokens.clone();
-        let gateway_rpc = self.gateway_rpc.clone();
-        let events = self.events.clone();
+impl tok::Service for PlayerIngressFactory {
+    fn setup<'a>(
+        self: Arc<Self>,
+        ctx: &'a mut ServiceContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
-            let binding = init
-                .extensions
-                .get::<Binding>()
+            let binding = ctx
+                .binding()
                 .cloned()
                 .ok_or_else(|| std::io::Error::other("示例玩家网关缺少端点配置"))?;
             if binding.service.protocol != "tcp" {
                 return Err(std::io::Error::other("示例玩家网关要求 tcp 端点").into());
             }
             let listener = tokio::net::TcpListener::bind(binding.listen_address).await?;
+            let config = self.config.clone();
             let clients = Arc::new(Client::new(
                 Duration::from_millis(config.rpc_timeout_ms),
                 64,
@@ -104,16 +102,20 @@ impl Factory for PlayerIngressFactory {
                 .with_event_layer(middleware::Observe)
                 .with_timer_layer(middleware::Observe)
                 .with_downlink_layer(middleware::Observe);
-            let tokens: Arc<dyn tok::session::credentials::ResumeTokenCodec> = match tokens {
-                Some(tokens) => tokens,
+            let tokens: Arc<dyn tok::session::credentials::ResumeTokenCodec> = match &self.tokens {
+                Some(tokens) => Arc::clone(tokens),
                 None => Arc::new(tok::session::resume_token::SignedResumeTokens::ephemeral()?),
             };
             let limits = config.gateway_limits();
-            let bus = match events {
-                Some(events) => Some(tok::nats::Bus::connect(events).await?),
+            let bus = match &self.events {
+                Some(events) => Some(tok::nats::Bus::connect(events.clone()).await?),
                 None => None,
             };
-            let gateway = Gateway::new_in(limits, &init, |gateway_context| {
+            let ownership = Arc::clone(&self.ownership);
+            let gateway_rpc = self.gateway_rpc.clone();
+            let init_identity = ctx.identity().clone();
+            let init_tasks = ctx.tasks();
+            let gateway = Gateway::new_in(limits, ctx.init(), |gateway_context| {
                 let ingress = logic::Ingress::new_with_components(
                     gateway_context,
                     config.clone(),
@@ -142,7 +144,7 @@ impl Factory for PlayerIngressFactory {
                         (
                             "player.forward".into(),
                             crate::events::player_forwarder(
-                                init.identity.clone(),
+                                init_identity.clone(),
                                 sessions.clone(),
                                 topics.clone(),
                                 None,
@@ -152,20 +154,15 @@ impl Factory for PlayerIngressFactory {
                         ),
                         (
                             "player.notify".into(),
-                            crate::events::value_notifier(
-                                init.identity.clone(),
-                                sessions,
-                                topics,
-                                None,
-                            )
-                            .map_err(|_| tok::gateway::ErrorCode::InvalidRequest)?
-                            .with_extensions(capabilities),
+                            crate::events::value_notifier(init_identity, sessions, topics, None)
+                                .map_err(|_| tok::gateway::ErrorCode::InvalidRequest)?
+                                .with_extensions(capabilities),
                         ),
                     ];
                     let pool = tok::events::interest::Pool::new(
                         Default::default(),
                         Arc::new(bus.clone()),
-                        init.service.tasks(),
+                        init_tasks,
                         components,
                     )
                     .map_err(|_| tok::gateway::ErrorCode::InvalidRequest)?;
@@ -176,15 +173,20 @@ impl Factory for PlayerIngressFactory {
                 }
                 Ok(ingress)
             })?;
-            let gateway = tok::application::gateway_task(gateway, listener, &init.service);
-            Ok(Box::pin(async move {
-                let result = gateway.await;
-                if let Some(bus) = bus {
-                    bus.close().await?;
-                }
-                result?;
-                Ok(())
-            }) as Task)
+            let gateway = tok::application::gateway_task(gateway, listener, ctx.service_handle());
+            ctx.spawn_task(
+                "gateway",
+                Box::pin(async move {
+                    let result = gateway.await;
+                    if let Some(bus) = bus {
+                        bus.close().await?;
+                    }
+                    result?;
+                    Ok(())
+                }),
+            )
+            .await?;
+            Ok(())
         })
     }
 }
