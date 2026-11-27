@@ -264,7 +264,10 @@ impl ReminderService {
             match job.missed_policy {
                 MissedPolicy::FireAll => group.next_after(cursor),
                 MissedPolicy::FireOnce | MissedPolicy::Skip => match group.next_after(cursor) {
-                    Some(tick) if tick.at_ms > now_ms => Some(tick),
+                    // 同时间戳的后续 schedule_index 属于当前触发点的一部分，不视为错过窗口。
+                    Some(tick) if tick.at_ms == active.scheduled_at_ms || tick.at_ms > now_ms => {
+                        Some(tick)
+                    }
                     Some(_) => group.next_from(now_ms.saturating_add(1)),
                     None => None,
                 },

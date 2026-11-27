@@ -555,6 +555,7 @@ impl Store for MongoStore {
                         "status": STATUS_PENDING,
                         "version": expected_version,
                         "definition_hash": expected_definition_hash,
+                        "active_trigger": { "$exists": false },
                     },
                     doc! {
                         "$set": {
@@ -728,6 +729,7 @@ impl Store for MongoStore {
                         "status": STATUS_PENDING,
                         "version": expected_version,
                         "definition_hash": expected_definition_hash,
+                        "active_trigger": { "$exists": false },
                     },
                     doc! {
                         "$set": {

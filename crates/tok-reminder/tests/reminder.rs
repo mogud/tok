@@ -181,7 +181,8 @@ async fn once_schedule_auto_deletes_on_completed_and_multi_schedule_orders_by_in
                 entry(Schedule::Once { at_ms: fire_at }, "boss.warn", b"0"),
                 entry(Schedule::Once { at_ms: fire_at }, "boss.spawn", b"1"),
             ],
-            missed_policy: MissedPolicy::FireAll,
+            // 即便在默认 FireOnce 策略下，同时间戳的后续 schedule_index 也不应被跳过
+            missed_policy: MissedPolicy::FireOnce,
             start_at_ms: Some(BASE_2026_MS),
             retry_policy: RetryPolicy::default(),
         })

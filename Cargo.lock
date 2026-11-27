@@ -3080,7 +3080,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tok-core",
  "tok-execution",
- "tok-lifecycle",
  "tokio",
  "tokio-util",
  "tower",
