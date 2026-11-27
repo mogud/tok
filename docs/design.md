@@ -33,7 +33,7 @@ RPC 返回回应，事件返回当前处理阶段的结果，不自动生成客�
 | 服务生命周期设施 | 服务工厂、启动阶段、退出与有界任务监督 | tok-lifecycle，不依赖执行层或 Tower |
 | 通信与事件适配 | 协议、编解码、发布订阅与结果映射 | 复用共同执行核心，不各建中间件引擎 |
 | tok-gateway 网关接入组件 | 通用运行框架、可插拔传输、帧编解码、认证链与面向任意异步流的逻辑会话协议桥接 | 纯接入组件库，不包含逻辑会话运行时，不是普通服务的必选基类 |
-| tok-reminder 公共服务定时调度 | 面向无状态公共服务的单文档 CAS 持久化定时调度器（`Once`/5 字段 UTC `Cron`、确定性 `TriggerID`、`Store` 契约、`ReminderService` 与 Tower `Runner`） | 仅依赖 `tok-execution` / `tok-lifecycle` / `tok-core`，不依赖 `tok-session` 或 `tok-gateway`；不替代玩家会话内高频短期 timer |
+| tok-reminder 公共服务定时调度 | 面向无状态公共服务的单文档 CAS 持久化定时调度器（`Once`/5 字段 UTC `Cron`、确定性 `TriggerID`、`Store` 契约、`ReminderService` 与 Tower `Runner`） | 仅依赖 `tok-execution` 与 `tok-core`，不依赖 `tok-lifecycle`、`tok-session` 或 `tok-gateway`；不替代玩家会话内高频短期 timer |
 | tok 门面及应用组装 | 统一导出、节点配置、端点和整应用组装 | 可以依赖上述组件，供游戏便捷使用 |
 
 关键依赖方向如下；箭头表示依赖，不枚举协议生成与第三方库：
@@ -60,7 +60,6 @@ flowchart TD
     infra[tok-infra] --> core
     infra --> session
     reminder[tok-reminder] --> execution
-    reminder --> lifecycle
 ```
 
 依赖方向为“门面/游戏组装 → 扩展与适配 → 共同设施 → 基础契约”。实际依赖允许按用途引用更下层组件，禁止形成循环或反向依赖具体游戏。P1 最初将上下文放在 tok-core；当前 Context / StopReason 已归 tok-execution，与类型化执行和 Layer 放在一起，Extensions 独立为 core 的基础容器；P2 已将公共工厂与生命周期沿这一落点下沉，P3 已将 RPC/事件及 RPC timer 路由接入共同处理链；P4 已接入 gateway/session 能力、状态工厂与业务消息 Layer。共同设施不能长期留在门面，再由 gateway 复制实现；也不为分层图预先增加空 crate。

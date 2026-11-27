@@ -13,7 +13,6 @@ mongodb = ["dep:mongodb", "dep:futures-util"]
 [dependencies]
 tok-core.workspace = true
 tok-execution.workspace = true
-tok-lifecycle.workspace = true
 tower.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

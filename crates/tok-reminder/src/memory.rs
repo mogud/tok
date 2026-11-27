@@ -118,8 +118,10 @@ impl Store for MemoryStore {
                 if job_keys.is_empty() {
                     map.values().cloned().collect()
                 } else {
-                    job_keys
-                        .iter()
+                    let unique_keys: std::collections::BTreeSet<&str> =
+                        job_keys.iter().map(String::as_str).collect();
+                    unique_keys
+                        .into_iter()
                         .filter_map(|key| map.get(key).cloned())
                         .collect()
                 }

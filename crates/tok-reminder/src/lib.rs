@@ -2,7 +2,7 @@
 
 //! 面向无状态公共服务的持久化 Reminder 定时调度器。
 //!
-//! 本 crate 提供单文档 CAS 状态机、确定性 `TriggerID`、`definition_hash`、
+//! 本 crate 仅依赖 `tok-core` 与 `tok-execution`，提供单文档 CAS 状态机、确定性 `TriggerID`、`definition_hash`、
 //! 一次性 `Once` 与 5 字段 UTC `Cron` 调度规则、存储抽象（[`Store`] / [`MemoryStore`]）、
 //! 管理服务（[`ReminderService`]）以及基于 `tok-execution` 与 Tower `Service` 的
 //! 后台轮询驱动器（[`Runner`]）。
