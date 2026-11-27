@@ -1,0 +1,23 @@
+[package]
+name = "tok-reminder"
+description = "tok 公共服务持久化定时调度（Reminder）契约、状态机与 Tower 驱动"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tok-core.workspace = true
+tok-execution.workspace = true
+tok-lifecycle.workspace = true
+tower.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+metrics.workspace = true
+
+[lints]
+workspace = true

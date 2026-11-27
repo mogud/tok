@@ -24,6 +24,7 @@ tok-core 提供 codec、discovery、lock、routing、service 等通用契约，�
 | gateway / session | [Gateway](../crates/tok-gateway/src/server.rs) 提供通用运行器、TCP 及可选 [TLS 接入包装](../crates/tok-gateway/src/transport/tls.rs)（`tls` feature）、[KCP 传输适配](../crates/tok-gateway/src/transport/kcp.rs)（`kcp` feature）；[tok-session::logic](../crates/tok-session/src/logic.rs) 提供逻辑会话运行时；[tok-session::scene](../crates/tok-session/src/scene/mod.rs) 与 [tok-gateway::scene](../crates/tok-gateway/src/scene/mod.rs) 提供局内场景令牌、心跳、双向异步流与无缝热切流 | 通信、FIFO、timer、ACK、恢复与交接保留各自状态机；TLS 在连接任务内有界握手且恢复不迁移旧连接流量密钥；Scene 已支持 TCP/TLS/KCP/内存流，内部跨节点流转发代理留待后续 |
 | 动态成员 | 异步 join/leave 等待所选组件就绪，可信策略在登录前准备初始主题；目标交接提交前准备兴趣 | 宽限期与冻结期间保留兴趣；离线/恢复/冻结不投递即时事件，冻结窗口不补收 |
 | 发现与协调 | Memory / Redis 发现、会话所有权、请求级锁；发现缓存和路由分离 | Memory 仅单进程；租约与超时是尽力保护，不保证严格 fencing 或恰好一次 |
+| 公共服务 Reminder | [tok-reminder](../crates/tok-reminder/src/lib.rs) 提供单文档 CAS 状态机、`Once` 与 5 字段 UTC `Cron`、确定性 `TriggerID`、`definition_hash`、[MemoryStore](../crates/tok-reminder/src/memory.rs)、[ReminderService](../crates/tok-reminder/src/service.rs) 与基于 Tower / `tok-execution` 的 [Runner](../crates/tok-reminder/src/runner.rs)，通过 `tok::reminder` 导出 | 当前第一批仅提供内存仓储 `MemoryStore`，可选 `MongoStore` 持久化适配与 `demo-game` 集成示例留待后续批次；不替代玩家逻辑会话内短期 timer |
 | 工程与文档 | 框架 crate、demo、构建期 protobuf/消息 ID 生成、中文 rustdoc、workspace lint、LF、Windows/Linux CI | CI 配置不等于本地已执行 Linux 验证；真实外部服务与 release 结果分别记录 |
 
 `tok-events` 不依赖 NATS 或 protobuf 正文适配；通用 `Publisher` 接收已编码的 `Publication`，`tok-nats::Bus` 实现发布接口并通过订阅传输契约接入相同处理链。事件系统仅支持即时投递，持久化需求交由存储层（例如 MongoDB）承担。
