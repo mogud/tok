@@ -32,11 +32,11 @@ serde.workspace = true
 toml.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tower.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 prost.workspace = true
-tower.workspace = true
 
 [lints]
 workspace = true

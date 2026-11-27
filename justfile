@@ -25,6 +25,10 @@ lifecycle-smoke:
 reminder-smoke:
     cargo run -p demo-game --example reminder --locked
 
+# 验证 tok 门面多粒度快捷组装（Hello World TCP Logic Gateway + 后台 Reminder）
+quickstart-smoke:
+    cargo run -p demo-game --example quickstart --locked
+
 # 执行 workspace 测试
 test:
     cargo test --workspace --locked

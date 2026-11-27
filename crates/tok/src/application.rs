@@ -48,6 +48,26 @@ where
     })
 }
 
+/// 将已组装的公共服务 Reminder 驱动器接入服务主任务，沿用所属服务的退出信号。
+pub fn reminder_task<S>(runner: tok_reminder::Runner<S>, service: &Handle) -> lifecycle::task::Task
+where
+    S: tower::Service<
+            tok_execution::Request<tok_reminder::TriggeredReminder>,
+            Response = tok_execution::Response<tok_reminder::TriggerOutcome>,
+            Error = tok_reminder::Error,
+        > + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send + 'static,
+{
+    let cancellation = service.cancellation();
+    Box::pin(async move {
+        runner.run(cancellation).await?;
+        Ok(())
+    })
+}
+
 /// 服务与端点启动、运行监督及退出清理过程的错误。
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -193,6 +213,11 @@ impl Application {
         })
     }
 
+    /// 返回已校验的应用配置只读视图。
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
     /// 按名称注册初始化工厂；服务默认按服务名查找，也可通过 factory 显式选择。
     pub fn register_factory(
         &mut self,
@@ -205,6 +230,120 @@ impl Application {
         }
         self.factories.insert(name, Arc::new(factory));
         Ok(())
+    }
+
+    /// 快捷注册 TCP 逻辑会话网关工厂：按 `AppConfig::logic_gateway` 与绑定端点自动监听并接入应用生命周期。
+    ///
+    /// 本方法是对 `register_factory` + `Gateway::new_in` + `tok_gateway::logic::Ingress` + `gateway_task`
+    /// 的透明组合；需要 TLS、会话扩展状态、动态主题或跨网关交接时，可直接下钻使用 `register_factory`。
+    pub fn register_tcp_logic_gateway(
+        &mut self,
+        factory_name: impl Into<String>,
+        authenticator: tok_gateway::logic::auth::Service,
+        ownership: Arc<dyn tok_session::ownership::Store>,
+        pipeline: tok_session::logic::Pipeline,
+    ) -> Result<(), Error> {
+        let gateway_config = self.config.logic_gateway.clone();
+        let tokens = self.config.build_resume_tokens()?;
+        self.register_factory(
+            factory_name,
+            move |init: lifecycle::Init| -> lifecycle::InitFuture {
+                let gateway_config = gateway_config.clone();
+                let authenticator = authenticator.clone();
+                let ownership = Arc::clone(&ownership);
+                let pipeline = pipeline.clone();
+                let tokens = Arc::clone(&tokens);
+                Box::pin(async move {
+                    let binding =
+                        init.extensions.get::<Binding>().cloned().ok_or_else(|| {
+                            std::io::Error::other("TCP 逻辑网关服务缺少端点 Binding")
+                        })?;
+                    let listener = tokio::net::TcpListener::bind(binding.listen_address).await?;
+                    let owner = init.identity.clone();
+                    let limits = gateway_config.gateway_limits();
+                    let gateway = tok_gateway::Gateway::new_in(limits, &init, move |handle| {
+                        tok_gateway::logic::Ingress::new_with_components(
+                            handle,
+                            gateway_config,
+                            owner,
+                            authenticator,
+                            ownership,
+                            pipeline,
+                            tokens,
+                        )
+                    })?;
+                    Ok(gateway_task(gateway, listener, &init.service))
+                })
+            },
+        )
+    }
+
+    /// 快捷注册 TCP 局内 Scene 网关工厂：按 `AppConfig::scene_gateway` 与绑定端点自动监听并接入应用生命周期。
+    ///
+    /// 需要 KCP 低延迟传输、TLS 包装或导出 `SceneManager` 做无缝大世界热切流时，可直接下钻使用 `register_factory`。
+    pub fn register_tcp_scene_gateway(
+        &mut self,
+        factory_name: impl Into<String>,
+        tokens: Arc<dyn tok_session::scene::SceneTokenCodec>,
+        pipeline: tok_session::scene::ScenePipeline,
+    ) -> Result<(), Error> {
+        let scene_config = self.config.scene_gateway.clone();
+        self.register_factory(
+            factory_name,
+            move |init: lifecycle::Init| -> lifecycle::InitFuture {
+                let scene_config = scene_config.clone();
+                let tokens = Arc::clone(&tokens);
+                let pipeline = pipeline.clone();
+                Box::pin(async move {
+                    let binding = init.extensions.get::<Binding>().cloned().ok_or_else(|| {
+                        std::io::Error::other("TCP Scene 网关服务缺少端点 Binding")
+                    })?;
+                    let listener = tokio::net::TcpListener::bind(binding.listen_address).await?;
+                    let limits = scene_config.gateway_limits();
+                    let gateway = tok_gateway::Gateway::new_in(limits, &init, move |handle| {
+                        tok_gateway::scene::Ingress::new(handle, scene_config, tokens, pipeline)
+                    })?;
+                    Ok(gateway_task(gateway, listener, &init.service))
+                })
+            },
+        )
+    }
+
+    /// 快捷注册后台 Reminder 调度服务工厂（无网络端点），由应用生命周期统一监督启动与退出。
+    pub fn register_reminder_service<S>(
+        &mut self,
+        factory_name: impl Into<String>,
+        service: tok_reminder::ReminderService,
+        config: tok_reminder::RunnerConfig,
+        handler: S,
+    ) -> Result<(), Error>
+    where
+        S: tower::Service<
+                tok_execution::Request<tok_reminder::TriggeredReminder>,
+                Response = tok_execution::Response<tok_reminder::TriggerOutcome>,
+                Error = tok_reminder::Error,
+            > + Clone
+            + Send
+            + Sync
+            + 'static,
+        S::Future: Send + 'static,
+    {
+        config.validate().map_err(|error| {
+            crate::config::Error::Invalid(format!("Reminder 驱动器配置无效：{error}"))
+        })?;
+        self.register_factory(
+            factory_name,
+            move |init: lifecycle::Init| -> lifecycle::InitFuture {
+                let service = service.clone();
+                let handler = handler.clone();
+                Box::pin(async move {
+                    let runner =
+                        tok_reminder::Runner::new(service, init.identity, config, handler)?
+                            .with_extensions(init.extensions);
+                    Ok(reminder_task(runner, &init.service))
+                })
+            },
+        )
     }
 
     /// 本进程的注册目录；服务调用应使用 service_directory 查询所选发现后端。

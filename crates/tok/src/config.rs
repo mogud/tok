@@ -120,6 +120,9 @@ pub struct AppConfig {
     /// 玩家 TCP 网关的容量与期限；未组装网关时不创建监听。
     #[serde(default)]
     pub logic_gateway: tok_gateway::logic::Config,
+    /// 局内 Scene 网关的容量、队列与超时；未组装 Scene 网关时不创建监听。
+    #[serde(default)]
+    pub scene_gateway: tok_gateway::scene::Config,
 }
 
 impl AppConfig {
@@ -248,7 +251,23 @@ impl AppConfig {
                 )));
             }
         }
+        self.scene_gateway
+            .validate()
+            .map_err(|error| Error::Invalid(error.to_string()))?;
         Ok(())
+    }
+
+    /// 按配置构建本地签名恢复凭证组件：提供 `resume_token` 时使用固定密钥，否则生成单进程开发用临时密钥。
+    pub fn build_resume_tokens(
+        &self,
+    ) -> Result<std::sync::Arc<tok_session::resume_token::SignedResumeTokens>> {
+        let tokens = match &self.resume_token {
+            Some(config) => tok_session::resume_token::SignedResumeTokens::new(config.clone())
+                .map_err(|error| Error::Invalid(error.to_string()))?,
+            None => tok_session::resume_token::SignedResumeTokens::ephemeral()
+                .map_err(|error| Error::Invalid(error.to_string()))?,
+        };
+        Ok(std::sync::Arc::new(tokens))
     }
 
     /// 返回有网络端点的配置描述；无端点服务不进入发现，不表示服务已经启动或就绪。
