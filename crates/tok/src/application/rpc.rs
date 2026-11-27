@@ -17,6 +17,21 @@ pub(super) struct Registration {
     protocol: &'static str,
     bind: EndpointBinding,
 }
+impl Registration {
+    pub(super) fn new(
+        endpoint: String,
+        service: String,
+        protocol: &'static str,
+        bind: EndpointBinding,
+    ) -> Self {
+        Self {
+            endpoint,
+            service,
+            protocol,
+            bind,
+        }
+    }
+}
 /// 能注入服务工厂并检查处理链安装状态的 RPC 绑定。
 pub trait RpcBinding: Clone + Send + Sync + 'static {
     /// 查询工厂是否已安装处理链。
@@ -81,7 +96,11 @@ impl<B: RpcBinding> Factory for FactoryBinding<B> {
     }
 }
 impl Application {
-    fn validate_rpc(&self, service_name: &str, protocol: &'static str) -> Result<String, Error> {
+    pub(super) fn validate_rpc(
+        &self,
+        service_name: &str,
+        protocol: &'static str,
+    ) -> Result<String, Error> {
         let service = self
             .config
             .services

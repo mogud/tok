@@ -68,4 +68,36 @@ pub fn locked_handler(
     let layer = lock::Layer::new(backend, namespace, tok::execution::lock::Config::default())?;
     Ok(layer.layer(adapter))
 }
+
+/// 统一实现 `tok::Service` 的公会公共服务单元：声明普通业务 RPC 并在 `setup` 中安装带请求锁的处理链。
+pub struct Service {
+    locks: std::sync::Arc<dyn tok::core::lock::Backend>,
+}
+
+impl Service {
+    /// 使用指定请求锁后端创建公会服务。
+    pub fn new(locks: std::sync::Arc<dyn tok::core::lock::Backend>) -> Self {
+        Self { locks }
+    }
+}
+
+impl tok::Service for Service {
+    fn declare(&self, decl: &mut tok::ServiceDecl) {
+        decl.public_rpc();
+    }
+
+    fn setup<'a>(
+        &'a self,
+        ctx: &'a mut tok::ServiceContext,
+    ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
+        Box::pin(async move {
+            let handler = locked_handler(
+                &ctx.identity().service_name,
+                std::sync::Arc::clone(&self.locks),
+            )?;
+            ctx.install_public_rpc(handler)?;
+            Ok(())
+        })
+    }
+}
 use tok::protobuf::message::RegistryExt as _;

@@ -3,8 +3,10 @@
 
 pub mod application;
 pub mod config;
+pub mod service;
 
 pub use config::{AppConfig, DiscoveryBackend, EndpointConfig, OwnershipBackend, ServiceConfig};
+pub use service::{Service, ServiceContext, ServiceDecl, StopContext};
 pub use tok_core as core;
 pub use tok_events as events;
 pub use tok_gateway as gateway;

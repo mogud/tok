@@ -213,6 +213,173 @@ impl Application {
         })
     }
 
+    /// 按统一 [`crate::service::Service`] 契约挂载业务服务（公共服务、玩家逻辑服务、网关或后台服务均用同一入口）。
+    ///
+    /// 本方法自动读取 `Service::declare` 准备共享 gRPC 入口，在初始化阶段注入 [`crate::service::ServiceContext`]
+    /// 并调用 `Service::setup`，退出阶段协作收束所有受监督组件后执行 `Service::on_stop`。
+    pub fn mount<S: crate::service::Service>(
+        &mut self,
+        factory_name: impl Into<String>,
+        service: S,
+    ) -> Result<(), Error> {
+        let factory_name = factory_name.into();
+        if self.factories.contains_key(&factory_name) {
+            return Err(Error::DuplicateFactory(factory_name));
+        }
+        let mut decl = crate::service::ServiceDecl::default();
+        service.declare(&mut decl);
+
+        let services: Vec<String> = self
+            .config
+            .services
+            .iter()
+            .filter(|entry| entry.factory_name() == factory_name)
+            .map(|entry| entry.service_name.clone())
+            .collect();
+
+        let mut public_bindings = BTreeMap::new();
+        let mut logic_bindings = BTreeMap::new();
+        let mut registrations = Vec::new();
+
+        if decl.public_rpc {
+            type PublicServer =
+                tok_message::rpc::protocol::internal::v1::business_rpc_server::BusinessRpcServer<
+                    tok_message::rpc::Service,
+                >;
+            let proto_name = <PublicServer as tok_grpc::tonic::server::NamedService>::NAME;
+            let mut endpoints = std::collections::BTreeSet::new();
+            for service_name in &services {
+                let endpoint = self.validate_rpc(service_name, proto_name)?;
+                if !endpoints.insert(endpoint.clone()) {
+                    return Err(crate::config::Error::Invalid(format!(
+                        "同一端点不能绑定重复普通业务 RPC 服务：{endpoint}"
+                    ))
+                    .into());
+                }
+                let (rpc, binding) =
+                    tok_message::rpc::Service::deferred(&self.config.node_id, service_name)?;
+                let protocol = rpc.into_business();
+                public_bindings.insert(service_name.clone(), binding);
+                let bound_name = service_name.clone();
+                registrations.push(rpc::Registration::new(
+                    endpoint,
+                    service_name.clone(),
+                    proto_name,
+                    Box::new(move |listener| listener.add_service(bound_name, protocol)),
+                ));
+            }
+        }
+
+        if decl.logic_rpc {
+            type LogicServer =
+                tok_session::logic::rpc::protocol::internal::v1::logic_rpc_server::LogicRpcServer<
+                    tok_session::logic::rpc::Service,
+                >;
+            let proto_name = <LogicServer as tok_grpc::tonic::server::NamedService>::NAME;
+            let mut endpoints = std::collections::BTreeSet::new();
+            for service_name in &services {
+                let endpoint = self.validate_rpc(service_name, proto_name)?;
+                if !endpoints.insert(endpoint.clone()) {
+                    return Err(crate::config::Error::Invalid(format!(
+                        "同一端点不能绑定重复玩家逻辑 RPC 服务：{endpoint}"
+                    ))
+                    .into());
+                }
+                let (rpc, binding) =
+                    tok_session::logic::rpc::Service::deferred(&self.config.node_id, service_name)?;
+                let protocol = rpc.into_logic();
+                logic_bindings.insert(service_name.clone(), binding);
+                let bound_name = service_name.clone();
+                registrations.push(rpc::Registration::new(
+                    endpoint,
+                    service_name.clone(),
+                    proto_name,
+                    Box::new(move |listener| listener.add_service(bound_name, protocol)),
+                ));
+            }
+        }
+
+        let service = Arc::new(service);
+        let config = Arc::new(self.config.clone());
+        let directory = Arc::clone(&self.service_directory);
+        let public_bindings = Arc::new(public_bindings);
+        let logic_bindings = Arc::new(logic_bindings);
+
+        self.factories.insert(
+            factory_name,
+            Arc::new(move |mut init: lifecycle::Init| -> lifecycle::InitFuture {
+                let service = Arc::clone(&service);
+                let config = Arc::clone(&config);
+                let directory = Arc::clone(&directory);
+                let public_bindings = Arc::clone(&public_bindings);
+                let logic_bindings = Arc::clone(&logic_bindings);
+                Box::pin(async move {
+                    let public_binding = if decl.public_rpc {
+                        let binding = public_bindings
+                            .get(&init.identity.service_name)
+                            .cloned()
+                            .ok_or_else(|| {
+                                std::io::Error::other("初始化服务缺少普通业务 RPC 绑定")
+                            })?;
+                        init.extensions.insert(binding.clone());
+                        Some(binding)
+                    } else {
+                        None
+                    };
+                    let logic_binding = if decl.logic_rpc {
+                        let binding = logic_bindings
+                            .get(&init.identity.service_name)
+                            .cloned()
+                            .ok_or_else(|| {
+                                std::io::Error::other("初始化服务缺少玩家逻辑 RPC 绑定")
+                            })?;
+                        init.extensions.insert(binding.clone());
+                        Some(binding)
+                    } else {
+                        None
+                    };
+
+                    let cancellation = init.service.cancellation();
+                    let stop_ctx = crate::service::StopContext::new(
+                        init.identity.clone(),
+                        Arc::clone(&config),
+                    );
+                    let mut ctx = crate::service::ServiceContext::new(init, config, directory);
+                    service.setup(&mut ctx).await?;
+
+                    if let Some(binding) = public_binding
+                        && !binding.is_installed()
+                    {
+                        return Err(std::io::Error::other(
+                            "服务声明了 public_rpc 但在 setup 中未调用 install_public_rpc",
+                        )
+                        .into());
+                    }
+                    if let Some(binding) = logic_binding
+                        && !binding.is_installed()
+                    {
+                        return Err(std::io::Error::other(
+                            "服务声明了 logic_rpc 但在 setup 中未调用 install_logic_rpc",
+                        )
+                        .into());
+                    }
+
+                    Ok(Box::pin(async move {
+                        cancellation.cancelled().await;
+                        service.on_stop(&stop_ctx).await
+                    }) as lifecycle::task::Task)
+                })
+            }),
+        );
+        self.rpc_registrations.extend(registrations);
+        Ok(())
+    }
+
+    /// 长驻运行整个应用直到收到系统退出信号（Ctrl+C / SIGTERM），随后优雅摘流并清理全部服务。
+    pub async fn run(self) -> Result<(), Error> {
+        self.run_until(shutdown_signal()).await
+    }
+
     /// 返回已校验的应用配置只读视图。
     pub fn config(&self) -> &AppConfig {
         &self.config

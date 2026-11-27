@@ -18,10 +18,10 @@ use tok::{
     application::Application,
     core::ServiceDirectory,
     lifecycle::{Init, InitFuture, task::Task},
-    message::rpc::{CallContext as BusinessContext, Service as BusinessService},
+    message::rpc::CallContext as BusinessContext,
     observability::Error,
     session::SessionIdentity,
-    session::logic::rpc::{CallContext, Service as RpcService, protocol::internal::v1::Payload},
+    session::logic::rpc::{CallContext, protocol::internal::v1::Payload},
 };
 
 /// 组装 TCP 网关与内部 RPC；所有权按配置选择，公会请求锁默认使用 Memory。
@@ -139,48 +139,8 @@ pub fn application_with_locks(
         app.bind_rpc(&service.service_name, gateway_rpc.clone().into_rpc())?;
     }
     let capacity = config.logic_gateway.max_sessions;
-    app.register_rpc_factory(
-        "player",
-        move |init: Init| -> InitFuture {
-            Box::pin(async move {
-                let endpoints = init
-                    .extensions
-                    .get::<tok::application::Binding>()
-                    .ok_or_else(|| std::io::Error::other("服务缺少发现能力"))?;
-                let handlers = player::handlers(
-                    Arc::new(player::State::new(capacity)?),
-                    Arc::clone(&endpoints.directory),
-                )?;
-                init.extensions
-                    .get::<tok::session::logic::rpc::Binding>()
-                    .ok_or_else(|| std::io::Error::other("服务缺少 RPC 绑定"))?
-                    .install(&init, handlers.into_service())?;
-                Ok(Box::pin(async move {
-                    init.service.cancellation().cancelled().await;
-                    Ok(())
-                }) as Task)
-            })
-        },
-        RpcService::into_logic,
-    )?;
-    app.register_rpc_factory(
-        "guild",
-        move |init: Init| -> InitFuture {
-            let locks = Arc::clone(&locks);
-            Box::pin(async move {
-                let handlers = guild::locked_handler(&init.identity.service_name, locks)?;
-                init.extensions
-                    .get::<tok::message::rpc::Binding>()
-                    .ok_or_else(|| std::io::Error::other("服务缺少 RPC 绑定"))?
-                    .install(&init, handlers)?;
-                Ok(Box::pin(async move {
-                    init.service.cancellation().cancelled().await;
-                    Ok(())
-                }) as Task)
-            })
-        },
-        BusinessService::into_business,
-    )?;
+    app.mount("player", player::Service::new(capacity))?;
+    app.mount("guild", guild::Service::new(locks))?;
     Ok(app)
 }
 
