@@ -28,7 +28,7 @@
 | Crate | 当前职责与审查关注点 |
 | --- | --- |
 | [tok-gateway](../crates/tok-gateway/src/lib.rs) | 纯网关接入组件库（通用运行器、TCP/可选 `kcp` 传输抽象、可选 `tls` 接入包装 `TlsIngress`、帧编解码、认证链及泛型异步流 `logic` / `scene` 接入组件）；2026-11-27 已完成逻辑会话下沉、TLS、Scene 最小闭环与 KCP 传输适配，整体边界待使用者最终确认。 |
-| [tok-reminder](../crates/tok-reminder/src/lib.rs) | 面向无状态公共服务的持久化 Reminder 定时调度器（单文档 CAS 状态机、`Once` / 5 字段 UTC `Cron`、`MemoryStore`、`ReminderService` 与 Tower `Runner`）；2026-11-27 完成第一批核心实现与内存仓储测试，待后续 `MongoStore` 适配及整体审查确认。 |
+| [tok-reminder](../crates/tok-reminder/src/lib.rs) | 面向无状态公共服务的持久化 Reminder 定时调度器（单文档 CAS 状态机、`Once` / 5 字段 UTC `Cron`、`MemoryStore`、可选 `mongodb` feature 的 `MongoStore`、`ReminderService` 与 Tower `Runner`）；2026-11-27 完成核心实现、内存仓储测试与 `MongoStore` 单文档 CAS 适配（BSON 往返与索引单测已验证，真实 MongoDB 集成测试需外部环境），待整体审查确认。 |
 | [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。
