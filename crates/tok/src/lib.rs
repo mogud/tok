@@ -3,9 +3,11 @@
 
 pub mod application;
 pub mod config;
+pub mod router;
 pub mod service;
 
 pub use config::{AppConfig, DiscoveryBackend, EndpointConfig, OwnershipBackend, ServiceConfig};
+pub use router::{LogicCtx, LogicRouter, PublicCtx, PublicRouter, RpcRequest};
 pub use service::{Service, ServiceContext, ServiceDecl, StopContext};
 pub use tok_core as core;
 pub use tok_events as events;
@@ -13,6 +15,7 @@ pub use tok_gateway as gateway;
 /// 基于 Tonic 的 gRPC 连接、监听与调用执行设施。
 pub use tok_grpc as grpc;
 pub use tok_infra as infra;
+pub use tok_macros::{logic_service, public_service, route};
 /// 编号业务消息注册与协议适配。
 pub use tok_message as message;
 /// NATS 即时事件传输适配。

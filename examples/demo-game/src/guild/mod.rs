@@ -1,15 +1,20 @@
-//! 公会请求示例：业务处理不依赖 RPC，组装时显式安装协议适配和请求锁。
+//! 公会公共服务示例：使用 `#[tok::public_service]` 与 `#[tok::route]` 自动路由注册，
+//! 业务方法只关注强类型入参、出参与领域错误，无需手写消息 ID 与 RegistryHandler 样板。
 
-use crate::protocol::GameMessage;
 use crate::protocol::v1::{GetGuildRequest, GetGuildResponse};
-use tok::message::{Registry, Reply};
+use std::sync::Arc;
+use tok::{
+    PublicCtx, ServiceContext, ServiceDecl, core::BoxFuture, grpc::tonic::Status,
+    lifecycle::task::BoxError,
+};
 
-/// 公会业务处理错误，由 RPC 适配边界决定状态映射。
+/// 公会业务处理错误，自动映射为 gRPC 状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// 请求正文与可信业务目标不一致。
     TargetMismatch,
 }
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -17,87 +22,67 @@ impl std::fmt::Display for Error {
         }
     }
 }
+
 impl std::error::Error for Error {}
 
-/// 注册可供本地和 RPC 共用的公会处理链，输入状态是已解析的公会 ID。
-pub fn handlers() -> Result<Registry<u64, (), Error>, tok::message::Error> {
-    let mut registry = Registry::new();
-    registry.register(
-        GetGuildRequest::MESSAGE_ID,
-        GetGuildResponse::MESSAGE_ID,
-        |execution_request: tok::execution::Request<(u64, GetGuildRequest)>| async move {
-            let (guild_id, request) = execution_request.input;
-            if guild_id != request.guild_id {
-                return Err(Error::TargetMismatch);
-            }
-            Ok(tok::execution::Response::new(Reply {
-                message: GetGuildResponse {
-                    guild_id: request.guild_id,
-                },
-                output: (),
-            }))
-        },
-    )?;
-    Ok(registry)
+impl From<Error> for Status {
+    fn from(error: Error) -> Self {
+        Status::invalid_argument(error.to_string())
+    }
 }
 
-/// 用请求锁后端和 RPC 适配包住公会分发；跨节点部署时须注入共享后端。
-pub fn locked_handler(
-    namespace: &str,
-    backend: std::sync::Arc<dyn tok::core::lock::Backend>,
-) -> Result<
-    tok::message::rpc::lock::Service<tok::message::rpc::RegistryHandler<u64, Error>>,
-    tok::message::rpc::Error,
-> {
-    use std::sync::Arc;
-    use tok::message::rpc::{RegistryHandler, lock, tonic::Status, tower::Layer};
-    let registry = Arc::new(
-        handlers().map_err(|error| tok::message::rpc::Error::Configuration(error.to_string()))?,
-    );
-    let adapter = RegistryHandler::new(
-        registry,
-        |context| {
-            context
-                .bid
-                .as_deref()
-                .and_then(|bid| bid.parse::<u64>().ok())
-                .ok_or_else(|| Status::invalid_argument("公会调用需要有效目标 ID"))
-        },
-        |error: Error| Status::invalid_argument(error.to_string()),
-    );
-    let layer = lock::Layer::new(backend, namespace, tok::execution::lock::Config::default())?;
-    Ok(layer.layer(adapter))
-}
-
-/// 统一实现 `tok::Service` 的公会公共服务单元：声明普通业务 RPC 并在 `setup` 中安装带请求锁的处理链。
+/// 统一实现 `tok::Service` 的公会公共服务单元。
 pub struct Service {
-    locks: std::sync::Arc<dyn tok::core::lock::Backend>,
+    inner: Arc<GuildHandlers>,
+    locks: Arc<dyn tok::core::lock::Backend>,
+}
+
+struct GuildHandlers;
+
+#[tok::public_service]
+impl GuildHandlers {
+    #[tok::route]
+    fn get_guild(&self, ctx: PublicCtx, req: GetGuildRequest) -> Result<GetGuildResponse, Status> {
+        let guild_id: u64 = ctx
+            .require_bid()?
+            .parse()
+            .map_err(|_| Status::invalid_argument("公会调用需要有效目标 ID"))?;
+        if guild_id != req.guild_id {
+            return Err(Error::TargetMismatch.into());
+        }
+        Ok(GetGuildResponse {
+            guild_id: req.guild_id,
+        })
+    }
+}
+
+/// 返回由 `#[tok::public_service]` 自动生成的公会路由表，可供本地直接分发或 RPC 入口共用。
+pub fn router() -> Result<tok::PublicRouter, tok::message::Error> {
+    Arc::new(GuildHandlers).public_router()
 }
 
 impl Service {
     /// 使用指定请求锁后端创建公会服务。
-    pub fn new(locks: std::sync::Arc<dyn tok::core::lock::Backend>) -> Self {
-        Self { locks }
+    pub fn new(locks: Arc<dyn tok::core::lock::Backend>) -> Self {
+        Self {
+            inner: Arc::new(GuildHandlers),
+            locks,
+        }
     }
 }
 
 impl tok::Service for Service {
-    fn declare(&self, decl: &mut tok::ServiceDecl) {
+    fn declare(&self, decl: &mut ServiceDecl) {
         decl.public_rpc();
     }
 
-    fn setup<'a>(
-        &'a self,
-        ctx: &'a mut tok::ServiceContext,
-    ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
+    fn setup<'a>(&'a self, ctx: &'a mut ServiceContext) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async move {
-            let handler = locked_handler(
-                &ctx.identity().service_name,
-                std::sync::Arc::clone(&self.locks),
-            )?;
+            let router = Arc::clone(&self.inner).public_router()?;
+            let handler = router
+                .into_locked_service(Arc::clone(&self.locks), &ctx.identity().service_name)?;
             ctx.install_public_rpc(handler)?;
             Ok(())
         })
     }
 }
-use tok::protobuf::message::RegistryExt as _;

@@ -25,6 +25,7 @@ tok-reminder = { path = "crates/tok-reminder", version = "0.1.0" }
 tok-nats = { path = "crates/tok-nats", version = "0.1.0" }
 tok-infra = { path = "crates/tok-infra", version = "0.1.0" }
 tok-gateway = { path = "crates/tok-gateway", version = "0.1.0" }
+tok-macros = { path = "crates/tok-macros", version = "0.1.0" }
 tok = { path = "crates/tok", version = "0.1.0" }
 tok-observability = { path = "crates/tok-observability", version = "0.1.0" }
 clap = { version = "4.5", features = ["derive"] }
