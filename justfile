@@ -85,12 +85,15 @@ ownership-test:
 locks-test:
     cargo test -p tok-infra --features redis --test redis_locks --locked -- --ignored
 
-# 分别检查网关默认明文与启用 tls feature 的构建和测试
+# 分别检查网关默认明文与启用 tls / kcp feature 的构建和测试
 gateway-feature-check:
     cargo check -p tok-gateway --no-default-features --locked
     cargo check -p tok-gateway --features tls --all-targets --locked
-    cargo check -p tok --features tls --locked
+    cargo check -p tok-gateway --features kcp --all-targets --locked
+    cargo check -p tok-gateway --features tls,kcp --all-targets --locked
+    cargo check -p tok --features tls,kcp --locked
     cargo test -p tok-gateway --features tls --test tls --locked
+    cargo test -p tok-gateway --features kcp --test kcp_scene --locked
 
 # 分别检查基础设施的内存实现及 Redis / session 所有权 feature
 infra-feature-check:

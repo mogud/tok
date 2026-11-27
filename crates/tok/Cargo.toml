@@ -9,6 +9,7 @@ license.workspace = true
 [features]
 default = []
 tls = ["tok-gateway/tls"]
+kcp = ["tok-gateway/kcp"]
 
 [dependencies]
 tok-core.workspace = true

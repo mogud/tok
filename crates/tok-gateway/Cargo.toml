@@ -9,6 +9,7 @@ license.workspace = true
 [features]
 default = []
 tls = ["dep:tokio-rustls", "dep:rustls"]
+kcp = ["dep:tokio_kcp"]
 
 [dependencies]
 tok-core.workspace = true
@@ -21,6 +22,7 @@ prost.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-rustls = { workspace = true, optional = true }
+tokio_kcp = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
