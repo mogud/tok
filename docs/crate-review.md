@@ -22,13 +22,10 @@
 | [tok-session](../crates/tok-session/src/lib.rs) | 2026-11-25 | 已确认逻辑会话契约、所有权与凭证边界、logic RPC、事件和 timer 处理链及 codec 适配；内部 RPC 调用者可信性依赖部署和认证组件，转发事件正文上限为 1 MiB。2026-11-27 将原位于 `tok-gateway` 的逻辑会话运行时（Manager/FIFO/Timer/Replay/Handoff/SignedResumeTokens/Pipeline/RpcService）整体下沉至 `tok-session` 并解耦 socket 依赖，待按新范围复核。 |
 | [tok-reminder](../crates/tok-reminder/src/lib.rs) | 2026-11-27 | 已确认公共服务持久化定时调度器设计、单文档 CAS 状态机、`Once` 与 5 字段 UTC `Cron`、确定性 `TriggerID` / `definition_hash`、`MemoryStore`、`MongoStore`（可选 `mongodb` feature）、`ReminderService`、Tower / `tok-execution` `Runner` 以及仅依赖 `tok-core` / `tok-execution` 的边界；已修复审计发现的同时间戳 `FireOnce` 跳过、冗余依赖、`list_jobs` 去重排序与 `Pending` CAS 对称性问题。真实 MongoDB 集成测试（`just reminder-mongo-test`）尚未在外部 MongoDB 环境运行。 |
 | [tok-gateway](../crates/tok-gateway/src/lib.rs) | 2026-11-27 | 已确认纯网关接入组件库边界：通用运行器 `Gateway`（含停服连接协作收束窗口 `connection_drain_timeout`）、TCP / 可选 `tls`（`TlsIngress`）/ 可选 `kcp`（`KcpListener`）传输适配、`PeerInfo` / `PeerAddr` 源地址注入、Frame v3 / `SceneFrameCodec` 编解码、Logic 认证链与认证输出扩展建会话透传、Scene 直连与无缝大世界热切流接入、以及 Logic / Scene 可选单连接入站帧速率保护（`max_frames_per_sec`）。 |
+| [tok](../crates/tok/src/lib.rs) | 2026-11-27 | 已确认框架门面导出、`AppConfig` 配置校验（含 `logic_gateway` / `scene_gateway` 与 `build_resume_tokens`）、`Application` 生命周期编排与多粒度快捷组装入口（`register_tcp_logic_gateway`、`register_tcp_scene_gateway`、`register_reminder_service`、`gateway_task`、`reminder_task` 与 RPC 绑定）；已同步 `guide.md` 并通过 `quickstart-smoke` 与全量 doc-tests。 |
 
 ## 当前未独立确认
 
-以下状态表示没有找到对应 crate 整体审查并获使用者最终确认的记录；不表示其代码完全未经讨论或测试。
-
-| Crate | 当前职责与审查关注点 |
-| --- | --- |
-| [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
+全部 15 个框架 crate 均已完成独立审查确认；涉及重大边界调整的 crate（如 `tok-session`、`tok-events`、`tok-nats`）其增量复核关注点已记录在上表对应条目中。
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。

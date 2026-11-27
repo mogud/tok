@@ -1476,7 +1476,7 @@ fn factory(bus: Arc<tok::nats::Bus>) -> impl Fn(Init) -> InitFuture + Send + Syn
 
 调用链内使用 [`nats::Bus::publish_request_with`] 传入 `Request<Envelope<E>>`，或使用 [`nats::Bus::publisher`] 组合 `Service<Request<Message>>`；保留本地期限、取消与追踪，Extensions 不进入网络。原生 [`nats::Bus::publish_event_with`] / publish 仍供显式独立传输出口使用。任何服务都可以发布，用 [`events::Registry`] 订阅自己关心的类型。
 
-使用 [`events::Publisher`] 可以对传输编程：[`events::Publication`] 携带编码消息和即时或持久投递要求，NATS Bus 实现该接口；不支持的后端必须拒绝持久投递。`tok::protobuf::events::publication` 在调用前编码，编码所占资源由调用方约束；导入 `tok::protobuf::nats::PublisherExt` 后，`publish_request` 在 NATS 发布容量保护内编码。使用其他编码时可调用 `Bus::publish_request_with`。
+使用 [`events::Publisher`] 可以对传输编程：[`events::Publication`] 携带编码后的即时事件消息，NATS Bus 实现该接口。`tok::protobuf::events::publication` 在调用前编码，编码所占资源由调用方约束；导入 `tok::protobuf::nats::PublisherExt` 后，`publish_request` 在 NATS 发布容量保护内编码。使用其他编码时可调用 `Bus::publish_request_with`。
 
 [`events::PublisherService`] 将发布器接入 Tower 并保护原执行预算；[`events::Registry::enable_codec`] 允许注册自定义正文解码器。当前 `tok-nats` 的事件信封采用 protobuf 线格式；正文可以由业务选择编码方式，不暗示所有后端都使用此线格式。
 目标由业务正文表达，订阅者自行解释；总线不要求 player、session 或 RPC。
@@ -1676,11 +1676,10 @@ Pool 配置限制组件、活动/建立中/退出中的兴趣、等待操作及�
 
 Player/Scene 共用 Gateway 外壳，P2 已统一后台任务监督；P4 已接通作用域能力、扩展状态及业务处理链。
 
-[`gateway::Gateway`] 共用连接接收、容量控制、后台任务监督与退出流程。
-[`gateway::GatewayIngress`] 定义连接处理和清理钩子，当前
-[`gateway::logic::Ingress`] 实现玩家认证、所有权和串行 session。
-运行框架通过 [`gateway::transport::GatewayTransport`] 接收连接，当前具体适配为 TCP；
-其他传输和 Scene 组件仍待实现，不需要复制网关运行循环。
+[`gateway::Gateway`] 共用连接接收、容量控制、后台任务监督、停服连接协作收束与退出流程。
+[`gateway::GatewayIngress`] 定义连接处理和清理钩子，[`gateway::logic::Ingress`] 实现玩家认证与串行逻辑会话接入，
+[`gateway::scene::Ingress`] 实现局内战斗服直连与无缝大世界热切流接入。
+运行框架通过 [`gateway::transport::GatewayTransport`] 接收连接，默认提供 TCP，按 feature 可选启用 TLS（`tls`）与 KCP（`kcp`）。
 
 服务可通过 `factory` 显式选择初始化工厂，省略时按服务名查找。例如自定义入口名称：
 
@@ -1717,10 +1716,10 @@ Player 保留 `[logic_gateway]` 配置布局，`Config::gateway_limits` 从连�
 `stop` 必须可重复调用；组件收到取消后应停止新业务并完成清理，整体退出期限由外层 Application 或调用方控制。
 运行 future 被强制丢弃时会取消并中止受监督任务、调用 `stop`，无法等待异步 `finish`。
 
-玩家接入统一使用 `Gateway::logic` 或 `Gateway::new` 与 `Ingress` 组装，
+玩家接入可使用 `Application::register_tcp_logic_gateway`（快捷组装）或 `Gateway::logic` / `Gateway::new_in` + `Ingress`（细粒度定制），
 通过 `gateway.ingress().sessions()` 获取会话管理器。
-玩家接入参数使用 `Config`，网关容量使用 `gateway::GatewayConfig`。
-Scene 目前仅预留模块，不套用 Player 的串行与所有权语义。
+局内场景接入可使用 `Application::register_tcp_scene_gateway` 或 `Gateway::new_in` + `gateway::scene::Ingress`（可搭配 `kcp` / `tls` 传输）。
+公共服务定时调度可使用 `Application::register_reminder_service` 或 `application::reminder_task` 接入同一应用生命周期。
 
 ## 网关与会话能力
 
@@ -1782,7 +1781,9 @@ fn pipeline(pipeline: Pipeline) -> Pipeline {
 | [`lifecycle`] | 公共工厂、任务监督和服务生命周期 |
 | [`infra`] | 服务目录、路由及协调后端 |
 | [`grpc`] | 内部 RPC 与 Tower 组装 |
-| [`gateway`] | 统一 Gateway 运行框架与已实现的 logic 接入；Scene 尚未实现 |
+| [`gateway`] | 统一 Gateway 运行框架、TCP/TLS/KCP 传输、Logic 与 Scene 接入组件 |
+| [`session`] | 逻辑会话运行时、恢复凭证、交接与局内 Scene 会话管理 |
+| [`reminder`] | 面向无状态公共服务的单文档 CAS 持久化定时调度器（Memory / 可选 MongoDB） |
 | [`events`] | 统一异步事件、本地状态借用、Core NATS 即时投递及网关广播/转发 |
 | [`observability`] | 日志、指标与追踪 |
 

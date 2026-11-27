@@ -13,7 +13,7 @@ pub use tok_grpc as grpc;
 pub use tok_infra as infra;
 /// 编号业务消息注册与协议适配。
 pub use tok_message as message;
-/// NATS 即时和持久事件传输适配。
+/// NATS 即时事件传输适配。
 pub use tok_nats as nats;
 pub use tok_observability as observability;
 /// protobuf 正文编解码适配。
