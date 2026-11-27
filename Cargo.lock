@@ -2843,6 +2843,7 @@ dependencies = [
  "tok-grpc",
  "tok-infra",
  "tok-lifecycle",
+ "tok-macros",
  "tok-message",
  "tok-nats",
  "tok-observability",
@@ -2963,6 +2964,15 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "tok-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

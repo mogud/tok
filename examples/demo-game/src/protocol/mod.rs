@@ -12,3 +12,19 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/demo.v1.rs"));
     include!(concat!(env!("OUT_DIR"), "/demo.message_ids.rs"));
 }
+
+macro_rules! impl_rpc_request {
+    ($req:ty => $resp:ty) => {
+        impl tok::RpcRequest for $req {
+            const REQUEST_ID: u32 = <$req as GameMessage>::MESSAGE_ID;
+            type Response = $resp;
+            const RESPONSE_ID: u32 = <$resp as GameMessage>::MESSAGE_ID;
+        }
+    };
+}
+
+impl_rpc_request!(v1::GetGuildRequest => v1::GetGuildResponse);
+impl_rpc_request!(v1::GetPlayerRequest => v1::GetPlayerResponse);
+impl_rpc_request!(v1::SetPlayerRequest => v1::SetPlayerResponse);
+impl_rpc_request!(v1::QueryGuildRequest => v1::QueryGuildResponse);
+impl_rpc_request!(v1::StartProductionRequest => v1::StartProductionResponse);

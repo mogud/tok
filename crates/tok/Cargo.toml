@@ -26,6 +26,8 @@ tok-grpc.workspace = true
 tok-message.workspace = true
 tok-observability.workspace = true
 tok-reminder.workspace = true
+tok-macros.workspace = true
+prost.workspace = true
 tracing.workspace = true
 metrics.workspace = true
 serde.workspace = true
@@ -36,7 +38,6 @@ tower.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-prost.workspace = true
 
 [lints]
 workspace = true
