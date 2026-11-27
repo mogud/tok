@@ -83,7 +83,7 @@ impl tok::Service for Service {
     }
 
     fn setup<'a>(
-        &'a self,
+        self: Arc<Self>,
         ctx: &'a mut tok::ServiceContext,
     ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
         Box::pin(async move {

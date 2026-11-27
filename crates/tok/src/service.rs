@@ -302,10 +302,16 @@ pub trait Service: Send + Sync + 'static {
     fn declare(&self, _decl: &mut ServiceDecl) {}
 
     /// 初始化本服务并按需安装组件（RPC 处理链、Gateway、Reminder、事件订阅、后台任务等）。
-    fn setup<'a>(&'a self, ctx: &'a mut ServiceContext) -> BoxFuture<'a, Result<(), BoxError>>;
+    ///
+    /// 接收 `Arc<Self>` 以便直接调用 `#[tok::public_service]` / `#[tok::logic_service]` 生成的路由方法，
+    /// 或将自身克隆进后台任务与回调中，无需额外拆分 `Handlers` 包装结构体。
+    fn setup<'a>(
+        self: Arc<Self>,
+        ctx: &'a mut ServiceContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>>;
 
     /// 可选：停服信号到达且受监督组件停止后执行的优雅清理。
-    fn on_stop<'a>(&'a self, _ctx: &'a StopContext) -> BoxFuture<'a, Result<(), BoxError>> {
+    fn on_stop<'a>(self: Arc<Self>, _ctx: &'a StopContext) -> BoxFuture<'a, Result<(), BoxError>> {
         Box::pin(async { Ok(()) })
     }
 }

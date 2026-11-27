@@ -345,7 +345,7 @@ impl Application {
                         Arc::clone(&config),
                     );
                     let mut ctx = crate::service::ServiceContext::new(init, config, directory);
-                    service.setup(&mut ctx).await?;
+                    Arc::clone(&service).setup(&mut ctx).await?;
 
                     if let Some(binding) = public_binding
                         && !binding.is_installed()
