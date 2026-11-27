@@ -65,6 +65,36 @@ impl State {
     }
 }
 
+/// 统一实现 `tok::Service` 的玩家逻辑服务单元：声明玩家逻辑 RPC 并在 `setup` 中安装处理链。
+pub struct Service {
+    capacity: usize,
+}
+
+impl Service {
+    /// 创建具有指定内存状态容量的玩家逻辑服务。
+    pub fn new(capacity: usize) -> Self {
+        Self { capacity }
+    }
+}
+
+impl tok::Service for Service {
+    fn declare(&self, decl: &mut tok::ServiceDecl) {
+        decl.logic_rpc();
+    }
+
+    fn setup<'a>(
+        &'a self,
+        ctx: &'a mut tok::ServiceContext,
+    ) -> tok::core::BoxFuture<'a, Result<(), tok::lifecycle::task::BoxError>> {
+        Box::pin(async move {
+            let state = Arc::new(State::new(self.capacity)?);
+            let handlers = handlers(state, ctx.directory())?;
+            ctx.install_logic_rpc(handlers.into_service())?;
+            Ok(())
+        })
+    }
+}
+
 fn subject_id(context: &CallContext) -> Result<u64, Status> {
     context
         .session

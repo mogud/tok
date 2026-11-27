@@ -12,7 +12,7 @@ tok-core 提供 codec、discovery、lock、routing、service 等通用契约，�
 
 | 范围 | 已实现与代码依据 | 边界 |
 | --- | --- | --- |
-| 应用组装 | [Application](../crates/tok/src/application.rs) 复用共同 Factory / Builder，配置驱动共享监听、发现、就绪与退出；提供多粒度快捷组装（`register_tcp_logic_gateway`、`register_tcp_scene_gateway`、`register_reminder_service`、`gateway_task`、`reminder_task` 与 [RPC 组装](../crates/tok/src/application/rpc.rs)）；Hello World 多粒度示例见 [quickstart.rs](../examples/demo-game/examples/quickstart.rs) | 快捷组装均为底层契约的透明组合，需要 TLS/KCP/扩展状态/交接时可直接下钻 `register_factory`；自定义 protobuf 可逐服务绑定，或显式注册完整端点；同一端点不混用两种方式 |
+| 应用组装 | [Application](../crates/tok/src/application.rs) 与统一 [Service](../crates/tok/src/service.rs) 契约（`Service::declare` / `setup` / `on_stop` + `Application::mount` / `Application::run`），公共服务、玩家逻辑服务、网关服务与后台服务均以同构样式挂载，通过 `ServiceContext` 按需安装 RPC / Gateway / Reminder / 后台任务；Hello World 示例见 [quickstart.rs](../examples/demo-game/examples/quickstart.rs) | 快捷组装均为底层契约的透明组合，需要 TLS/KCP/扩展状态/交接时可直接通过 `ServiceContext::init()` 或 `register_factory` 下钻；自定义 protobuf 可逐服务绑定，或显式注册完整端点；同一端点不混用两种方式 |
 | 无端点服务 | ServiceConfig.endpoint 可省略，纯事件/后台服务使用同一生命周期 | 不发布网络地址，不注入 application::Binding；需要发现查询时由组装层注入 |
 | 执行与中间件 | [execution::Context](../crates/tok-execution/src/context.rs)、[Request / Tower Layer](../crates/tok-execution/src/lib.rs) 用于 RPC、事件、timer 与网关消息链 | 保留具体协议、输入/结果类型、可信入口校验和调度边界，无通用路由器/熔断器 |
 | 正文编解码 | [codec](../crates/tok-core/src/codec.rs) 定义 Encode / Decode；[tok-protobuf](../crates/tok-protobuf/src/lib.rs) 是可选 prost 适配，消息和事件均支持自定义正文编码 | NATS 事件信封使用 protobuf；具体正文编解码错误在本地作为来源保留，协议边界映射为协议错误 |

@@ -126,6 +126,13 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// 从指定路径读取 TOML 文件并立即校验，包括可观测参数。
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let source = std::fs::read_to_string(path)
+            .map_err(|error| Error::Invalid(format!("读取配置文件失败：{error}")))?;
+        Self::from_toml(&source)
+    }
+
     /// 解析并立即验证 TOML，包括可观测参数。
     pub fn from_toml(source: &str) -> Result<Self> {
         let config: Self =
