@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package tok.scene.v1;
+
+// 局内场景接入信封（版本 1），面向高频双向异步消息与轻量心跳。
+message SceneFrame {
+  uint32 version = 1;
+  oneof content {
+    EnterRequest enter = 2;
+    EnterResponse entered = 3;
+    SceneMessage message = 4;
+    Heartbeat heartbeat = 5;
+    ControlError error = 6;
+  }
+}
+
+// 首包携带匹配服或逻辑服签发的本地可验签连接令牌。
+message EnterRequest {
+  string token = 1;
+}
+
+// 进入场景结果；error_code 为 0 表示成功。
+message EnterResponse {
+  uint32 error_code = 1;
+  string subject_id = 2;
+  string scene_id = 3;
+  string connection_id = 4;
+}
+
+// 客户端与场景服务之间的双向高频异步业务消息。
+message SceneMessage {
+  uint32 message_id = 1;
+  uint64 seq = 2;
+  bytes body = 3;
+}
+
+// 轻量应用层心跳，客户端可据此估算往返延迟（RTT）。
+message Heartbeat {
+  uint64 client_time_ms = 1;
+  uint64 server_time_ms = 2;
+}
+
+// 有限框架控制错误码，不泄漏凭证或内部实现文本。
+message ControlError {
+  uint32 error_code = 1;
+}

@@ -23,3 +23,12 @@ pub mod client {
         include!(concat!(env!("OUT_DIR"), "/tok.client.v1.rs"));
     }
 }
+
+/// 面向局内战斗服与大世界场景的客户端异步双向信封。
+pub mod scene {
+    /// v1 协议命名空间，包含版本 1 帧使用的入场令牌、双向消息与心跳；由 protobuf 自动生成。
+    #[allow(missing_docs)] // 仅豁免生成代码。
+    pub mod v1 {
+        include!(concat!(env!("OUT_DIR"), "/tok.scene.v1.rs"));
+    }
+}

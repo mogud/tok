@@ -25,6 +25,7 @@ pub use tok_session::logic::protocol;
 pub mod codec;
 mod handle;
 pub mod logic;
+pub mod scene;
 mod server;
 pub use handle::{Handle, Phase, Snapshot};
 pub mod transport;

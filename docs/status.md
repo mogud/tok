@@ -21,7 +21,7 @@ tok-core 提供 codec、discovery、lock、routing、service 等通用契约，�
 | 事件 | [Registry](../crates/tok-events/src/registry.rs) 本地借用及远程解码共用处理表，有序多处理者、原始错误及 Arc 保留 | 本地 dispatch 显式等待；远程发布不等待业务结果，不提供事务或隐式去重 |
 | topic / group | Event::topic 默认全局，可固定或由正文字段派生；[Pool](../crates/tok-events/src/interest.rs) 按组件/主题聚合固定与会话引用 | group 属于订阅组件；无组独立接收，同组分担不等于玩家归属路由 |
 | NATS | [Bus](../crates/tok-nats/src/nats.rs) 按 namespace、topic、类型安全路由，有限 SID、建立操作、缓冲与处理预算 | Core NATS 仅支持即时投递，发布成功只表示客户端接受；持久化需求由存储层承担 |
-| gateway / session | [Gateway](../crates/tok-gateway/src/server.rs) 提供通用运行器、TCP 及可选 [TLS 接入包装](../crates/tok-gateway/src/transport/tls.rs)（`tls` feature）；[tok-session](../crates/tok-session/src/logic.rs) 提供快照、状态工厂、生命周期观察及准入/执行/新下行 Layer | 通信、FIFO、timer、ACK、恢复与交接保留各自状态机；TLS 在连接任务内有界握手且恢复不迁移旧连接流量密钥；不强制普通服务具备 session |
+| gateway / session | [Gateway](../crates/tok-gateway/src/server.rs) 提供通用运行器、TCP 及可选 [TLS 接入包装](../crates/tok-gateway/src/transport/tls.rs)（`tls` feature）；[tok-session::logic](../crates/tok-session/src/logic.rs) 提供逻辑会话运行时；[tok-session::scene](../crates/tok-session/src/scene/mod.rs) 与 [tok-gateway::scene](../crates/tok-gateway/src/scene/mod.rs) 提供局内场景令牌、心跳、双向异步流与无缝热切流 | 通信、FIFO、timer、ACK、恢复与交接保留各自状态机；TLS 在连接任务内有界握手且恢复不迁移旧连接流量密钥；Scene 当前支持 TCP/TLS/内存流，KCP 传输与内部跨节点流转发适配留待后续 |
 | 动态成员 | 异步 join/leave 等待所选组件就绪，可信策略在登录前准备初始主题；目标交接提交前准备兴趣 | 宽限期与冻结期间保留兴趣；离线/恢复/冻结不投递即时事件，冻结窗口不补收 |
 | 发现与协调 | Memory / Redis 发现、会话所有权、请求级锁；发现缓存和路由分离 | Memory 仅单进程；租约与超时是尽力保护，不保证严格 fencing 或恰好一次 |
 | 工程与文档 | 框架 crate、demo、构建期 protobuf/消息 ID 生成、中文 rustdoc、workspace lint、LF、Windows/Linux CI | CI 配置不等于本地已执行 Linux 验证；真实外部服务与 release 结果分别记录 |
