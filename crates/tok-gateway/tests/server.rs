@@ -90,6 +90,7 @@ impl Fixture {
             GatewayConfig {
                 max_connections: 1,
                 max_tasks: 1,
+                ..GatewayConfig::default()
             },
             |handle| {
                 tasks = Some(handle.tasks());
@@ -291,6 +292,7 @@ async fn failed_gateway_construction_cancels_exported_task_handle() {
         GatewayConfig {
             max_connections: 1,
             max_tasks: 1,
+            ..GatewayConfig::default()
         },
         |tasks| {
             exported = Some(tasks);
@@ -348,6 +350,7 @@ async fn full_gateway_completion_waits_for_ingress_finish_after_tasks_stop() {
         GatewayConfig {
             max_connections: 2,
             max_tasks: 1,
+            ..GatewayConfig::default()
         },
         |_| {
             Ok(Delayed {
@@ -388,6 +391,7 @@ async fn dropping_unstarted_gateway_closes_its_exported_scope() {
         GatewayConfig {
             max_connections: 1,
             max_tasks: 1,
+            ..GatewayConfig::default()
         },
         |_| {
             Ok(Ingress {

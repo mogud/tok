@@ -17,6 +17,12 @@ use tokio_util::sync::CancellationToken;
 
 pub use tokio_rustls::{TlsAcceptor, rustls, server::TlsStream};
 
+impl<C: super::PeerInfo> super::PeerInfo for TlsStream<C> {
+    fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.get_ref().0.peer_addr()
+    }
+}
+
 /// 将任意面向 [`TlsStream`] 的接入组件包装为接收底层明文字节流的 [`GatewayIngress`]。
 ///
 /// 握手在每个连接任务内独立执行并受 `handshake_timeout` 与网关取消信号约束，

@@ -25,8 +25,12 @@ pub use tok_session::logic::protocol;
 pub mod codec;
 mod handle;
 pub mod logic;
+mod rate_limit;
 pub mod scene;
 mod server;
 pub use handle::{Handle, Phase, Snapshot};
 pub mod transport;
-pub use server::{Gateway, GatewayConfig, GatewayIngress, GatewayTask};
+pub use server::{
+    DEFAULT_CONNECTION_DRAIN_TIMEOUT, Gateway, GatewayConfig, GatewayIngress, GatewayTask,
+};
+pub use transport::{PeerAddr, PeerInfo};

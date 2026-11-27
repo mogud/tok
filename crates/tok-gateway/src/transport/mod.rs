@@ -5,8 +5,28 @@ pub mod kcp;
 #[cfg(feature = "tls")]
 pub mod tls;
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, net::SocketAddr, pin::Pin};
 use tokio::net::{TcpListener, TcpStream};
+
+/// 客户端连接对端网络地址元信息；由网关自动注入认证请求 `Extensions`，不跨进程序列化。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PeerAddr(pub SocketAddr);
+
+/// 可选的连接对端地址查询契约；TCP、TLS 与 KCP 连接自动提供真实对端地址，测试内存流默认返回 `None`。
+pub trait PeerInfo {
+    /// 返回对端网络地址（若底层流无网络地址则返回 `None`）。
+    fn peer_addr(&self) -> Option<SocketAddr> {
+        None
+    }
+}
+
+impl PeerInfo for TcpStream {
+    fn peer_addr(&self) -> Option<SocketAddr> {
+        TcpStream::peer_addr(self).ok()
+    }
+}
+
+impl PeerInfo for tokio::io::DuplexStream {}
 
 /// 等待一项接入的异步操作，必须可取消且不能遗留后台任务。
 pub type AcceptTask<'a, C> = Pin<Box<dyn Future<Output = std::io::Result<C>> + Send + 'a>>;

@@ -2,29 +2,46 @@
 
 use crate::Handle;
 use crate::{ErrorCode, Result, transport::GatewayTransport};
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tok_core::{Extensions, service::Identity};
 use tok_lifecycle::{Init, task::Supervisor};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+/// 网关退出时等待连接任务协作收束的默认窗口（超时后强制中止剩余连接）。
+pub const DEFAULT_CONNECTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 受网关监督的连接或后台任务，不能自行遗留脱管任务。
 pub type GatewayTask = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 
-/// 与 Player、Scene 语义无关的运行容量。
+/// 与 Player、Scene 语义无关的运行容量与收束参数。
 #[derive(Debug, Clone, Copy)]
 pub struct GatewayConfig {
     /// 同时处理的接入连接数；具体连接类型由传输适配器决定。
     pub max_connections: usize,
     /// 待启动与正在运行的后台任务总上限。
     pub max_tasks: usize,
+    /// 停服时等待已接入连接协作退出的窗口（如发送 Scene 离场通知）；为零则立即中止，超时后强制中止兜底。
+    pub connection_drain_timeout: Duration,
 }
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: 128,
+            max_tasks: 1024,
+            connection_drain_timeout: DEFAULT_CONNECTION_DRAIN_TIMEOUT,
+        }
+    }
+}
+
 impl GatewayConfig {
-    /// 验证容量为 1 至 65536。
+    /// 验证容量为 1 至 65536，且连接协作收束窗口不超过 5 分钟。
     pub fn validate(&self) -> Result<()> {
         if [self.max_connections, self.max_tasks]
             .iter()
             .any(|value| *value == 0 || *value > 65_536)
+            || self.connection_drain_timeout > Duration::from_secs(300)
         {
             return Err(ErrorCode::InvalidRequest.into());
         }
@@ -55,6 +72,7 @@ pub struct Gateway<I: GatewayIngress> {
     ingress: Arc<I>,
     supervisor: Supervisor,
     handle: Handle,
+    connection_drain_timeout: Duration,
     _owner: Owner<I>,
 }
 struct Owner<I: GatewayIngress> {
@@ -117,6 +135,7 @@ impl<I: GatewayIngress> Gateway<I> {
             ingress,
             supervisor,
             handle,
+            connection_drain_timeout: config.connection_drain_timeout,
             _owner: owner,
         })
     }
@@ -181,6 +200,16 @@ impl<I: GatewayIngress> Gateway<I> {
         drop(transport);
         self.supervisor.handle().request_stop();
         self.ingress.stop();
+        if !connections.is_empty()
+            && !self.connection_drain_timeout.is_zero()
+            && tokio::time::timeout(self.connection_drain_timeout, async {
+                while connections.join_next().await.is_some() {}
+            })
+            .await
+            .is_err()
+        {
+            tracing::debug!("网关连接协作收束超时，强制中止剩余连接");
+        }
         connections.abort_all();
         while connections.join_next().await.is_some() {}
         // 专用连接退出后，后台任务沿共用监督器收束；整体期限仍由外层控制。

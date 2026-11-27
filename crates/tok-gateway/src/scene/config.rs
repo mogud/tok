@@ -23,6 +23,8 @@ pub struct Config {
     pub io_timeout_ms: u64,
     /// 后端入场、消息与离场派发超时，单位毫秒。
     pub dispatch_timeout_ms: u64,
+    /// 可选的单连接每秒最大入站帧数（令牌桶突发容量等于 1 秒配额）；`None` 表示不启用连接级限流。
+    pub max_frames_per_sec: Option<u32>,
 }
 
 impl Default for Config {
@@ -34,6 +36,7 @@ impl Default for Config {
             max_frame_size: 262_144,
             io_timeout_ms: 15_000,
             dispatch_timeout_ms: 3_000,
+            max_frames_per_sec: None,
         }
     }
 }
@@ -44,6 +47,7 @@ impl Config {
         crate::GatewayConfig {
             max_connections: self.max_connections,
             max_tasks: self.max_sessions.clamp(1, 65_536),
+            connection_drain_timeout: crate::DEFAULT_CONNECTION_DRAIN_TIMEOUT,
         }
     }
 
@@ -62,6 +66,7 @@ impl Config {
             || self.io_timeout_ms > 86_400_000
             || self.dispatch_timeout_ms == 0
             || self.dispatch_timeout_ms > 60_000
+            || self.max_frames_per_sec == Some(0)
         {
             return Err(ConfigError(
                 "场景接入需要有限的正数容量、帧大小与读写/派发期限".into(),

@@ -224,7 +224,7 @@ impl<C> Ingress<C> {
 
 impl<C> GatewayIngress for Ingress<C>
 where
-    C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    C: AsyncRead + AsyncWrite + crate::transport::PeerInfo + Unpin + Send + 'static,
 {
     type Connection = C;
     fn initialize(&self) -> Result<()> {

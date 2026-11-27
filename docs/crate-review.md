@@ -21,6 +21,7 @@
 | [tok-infra](../crates/tok-infra/src/lib.rs) | 2026-11-23 | 已确认服务发现、路由、请求锁和 session 所有权实现的职责、模块与可选依赖；已修复发现记录及所有权租期边界。各 feature 独立检查、内存及真实 Redis 专项、门面与网关测试通过；不代表已覆盖所有并发、后端故障和 Redis 故障切换场景。 |
 | [tok-session](../crates/tok-session/src/lib.rs) | 2026-11-25 | 已确认逻辑会话契约、所有权与凭证边界、logic RPC、事件和 timer 处理链及 codec 适配；内部 RPC 调用者可信性依赖部署和认证组件，转发事件正文上限为 1 MiB。2026-11-27 将原位于 `tok-gateway` 的逻辑会话运行时（Manager/FIFO/Timer/Replay/Handoff/SignedResumeTokens/Pipeline/RpcService）整体下沉至 `tok-session` 并解耦 socket 依赖，待按新范围复核。 |
 | [tok-reminder](../crates/tok-reminder/src/lib.rs) | 2026-11-27 | 已确认公共服务持久化定时调度器设计、单文档 CAS 状态机、`Once` 与 5 字段 UTC `Cron`、确定性 `TriggerID` / `definition_hash`、`MemoryStore`、`MongoStore`（可选 `mongodb` feature）、`ReminderService`、Tower / `tok-execution` `Runner` 以及仅依赖 `tok-core` / `tok-execution` 的边界；已修复审计发现的同时间戳 `FireOnce` 跳过、冗余依赖、`list_jobs` 去重排序与 `Pending` CAS 对称性问题。真实 MongoDB 集成测试（`just reminder-mongo-test`）尚未在外部 MongoDB 环境运行。 |
+| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 2026-11-27 | 已确认纯网关接入组件库边界：通用运行器 `Gateway`（含停服连接协作收束窗口 `connection_drain_timeout`）、TCP / 可选 `tls`（`TlsIngress`）/ 可选 `kcp`（`KcpListener`）传输适配、`PeerInfo` / `PeerAddr` 源地址注入、Frame v3 / `SceneFrameCodec` 编解码、Logic 认证链与认证输出扩展建会话透传、Scene 直连与无缝大世界热切流接入、以及 Logic / Scene 可选单连接入站帧速率保护（`max_frames_per_sec`）。 |
 
 ## 当前未独立确认
 
@@ -28,7 +29,6 @@
 
 | Crate | 当前职责与审查关注点 |
 | --- | --- |
-| [tok-gateway](../crates/tok-gateway/src/lib.rs) | 纯网关接入组件库（通用运行器、TCP/可选 `kcp` 传输抽象、可选 `tls` 接入包装 `TlsIngress`、帧编解码、认证链及泛型异步流 `logic` / `scene` 接入组件）；2026-11-27 已完成逻辑会话下沉、TLS、Scene 最小闭环与 KCP 传输适配，整体边界待使用者最终确认。 |
 | [tok](../crates/tok/src/lib.rs) | 框架门面、配置和应用组装；组装链路曾实施并验收，但没有该 crate 整体审查确认记录。 |
 
 增加确认时记录日期、范围和依据；若已确认 crate 的后续变更影响原确认范围，应记录待复核部分，而不是将测试通过直接等同于确认。
