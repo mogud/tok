@@ -21,6 +21,7 @@ tok-protobuf = { path = "crates/tok-protobuf", version = "0.1.0" }
 tok-message = { path = "crates/tok-message", version = "0.1.0" }
 tok-grpc = { path = "crates/tok-grpc", version = "0.1.0" }
 tok-events = { path = "crates/tok-events", version = "0.1.0" }
+tok-reminder = { path = "crates/tok-reminder", version = "0.1.0" }
 tok-nats = { path = "crates/tok-nats", version = "0.1.0" }
 tok-infra = { path = "crates/tok-infra", version = "0.1.0" }
 tok-gateway = { path = "crates/tok-gateway", version = "0.1.0" }

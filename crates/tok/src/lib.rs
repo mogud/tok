@@ -18,6 +18,8 @@ pub use tok_nats as nats;
 pub use tok_observability as observability;
 /// protobuf 正文编解码适配。
 pub use tok_protobuf as protobuf;
+/// 面向公共服务的持久化 Reminder 定时调度器。
+pub use tok_reminder as reminder;
 /// 玩家会话、逻辑消息、计时需求、所有权与恢复凭证契约。
 pub use tok_session as session;
 

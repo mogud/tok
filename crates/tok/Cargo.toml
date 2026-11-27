@@ -24,6 +24,7 @@ tok-infra = { workspace = true, features = ["redis", "ownership"] }
 tok-grpc.workspace = true
 tok-message.workspace = true
 tok-observability.workspace = true
+tok-reminder.workspace = true
 tracing.workspace = true
 metrics.workspace = true
 serde.workspace = true

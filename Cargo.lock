@@ -2117,6 +2117,7 @@ dependencies = [
  "tok-nats",
  "tok-observability",
  "tok-protobuf",
+ "tok-reminder",
  "tok-session",
  "tokio",
  "tokio-util",
@@ -2335,6 +2336,23 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tower",
+]
+
+[[package]]
+name = "tok-reminder"
+version = "0.1.0"
+dependencies = [
+ "metrics",
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+ "tok-core",
+ "tok-execution",
+ "tok-lifecycle",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
